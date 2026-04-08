@@ -1,0 +1,22 @@
+services:
+  gateway:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    ports:
+      - "11112:11112"
+      - "8080:8080"
+    environment:
+      - DICOM_GATEWAY_AE_TITLE=DICOM_GW
+      - DICOM_GATEWAY_DICOMWEB_BASE_URL=${DICOM_GATEWAY_DICOMWEB_BASE_URL:?Set DICOM_GATEWAY_DICOMWEB_BASE_URL}
+      - DICOM_GATEWAY_LOG_LEVEL=INFO
+      - DICOM_GATEWAY_LOG_FORMAT=json
+      # Azure auth — use one of:
+      # Managed identity (no vars needed when running on Azure)
+      # Service principal:
+      # - AZURE_TENANT_ID
+      # - AZURE_CLIENT_ID
+      # - AZURE_CLIENT_SECRET
+    env_file:
+      - ../.env
+    restart: unless-stopped
