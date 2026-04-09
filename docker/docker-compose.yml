@@ -4,19 +4,25 @@ services:
       context: ..
       dockerfile: docker/Dockerfile
     ports:
-      - "11112:11112"
-      - "8080:8080"
+      - "11112:11112"  # DIMSE SCP
+      - "8080:8080"    # Health endpoint
     environment:
       - DICOM_GATEWAY_AE_TITLE=DICOM_GW
-      - DICOM_GATEWAY_DICOMWEB_BASE_URL=${DICOM_GATEWAY_DICOMWEB_BASE_URL:?Set DICOM_GATEWAY_DICOMWEB_BASE_URL}
+      - DICOM_GATEWAY_DICOMWEB_BASE_URL=${DICOM_GATEWAY_DICOMWEB_BASE_URL:?Set DICOM_GATEWAY_DICOMWEB_BASE_URL in .env}
       - DICOM_GATEWAY_LOG_LEVEL=INFO
       - DICOM_GATEWAY_LOG_FORMAT=json
-      # Azure auth — use one of:
-      # Managed identity (no vars needed when running on Azure)
-      # Service principal:
-      # - AZURE_TENANT_ID
-      # - AZURE_CLIENT_ID
-      # - AZURE_CLIENT_SECRET
+      - DICOM_GATEWAY_MOVE_DESTINATIONS_FILE=/etc/dicom-gateway/move_destinations.json
+      # Azure authentication — choose one:
+      #
+      # 1. Service principal (set these in .env):
+      - AZURE_TENANT_ID=${AZURE_TENANT_ID:-}
+      - AZURE_CLIENT_ID=${AZURE_CLIENT_ID:-}
+      - AZURE_CLIENT_SECRET=${AZURE_CLIENT_SECRET:-}
+      #
+      # 2. Managed identity (no vars needed when running on Azure)
+    volumes:
+      # Mount C-MOVE destinations file (create this file if using C-MOVE)
+      - ./move_destinations.json:/etc/dicom-gateway/move_destinations.json:ro
     env_file:
       - ../.env
     restart: unless-stopped
