@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import threading
 import time
 from http.client import HTTPConnection
 from unittest.mock import MagicMock, PropertyMock
