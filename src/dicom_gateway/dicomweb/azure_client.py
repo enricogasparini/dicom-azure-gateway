@@ -62,7 +62,9 @@ class AzureDICOMWebClient:
                 },
                 content=dicom_bytes,
             )
-            resp.raise_for_status()
+            # 409 Conflict means the instance already exists — treat as success.
+            if resp.status_code != 409:
+                resp.raise_for_status()
             return StowResponse(status_code=resp.status_code)
         except httpx.HTTPStatusError as exc:
             raise StowError(

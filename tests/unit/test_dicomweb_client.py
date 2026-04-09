@@ -59,11 +59,10 @@ class TestStore:
         assert result.status_code == 200
 
     @respx.mock
-    def test_store_conflict(self, client: AzureDICOMWebClient) -> None:
+    def test_store_conflict_treated_as_success(self, client: AzureDICOMWebClient) -> None:
         respx.post(f"{API_BASE}/studies").mock(return_value=httpx.Response(409, json={}))
-        with pytest.raises(StowError) as exc_info:
-            client.store(b"\x00" * 100)
-        assert exc_info.value.status_code == 409
+        result = client.store(b"\x00" * 100)
+        assert result.status_code == 409
 
     @respx.mock
     def test_store_transport_error(self, client: AzureDICOMWebClient) -> None:
