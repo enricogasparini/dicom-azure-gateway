@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING
 
-from pynetdicom import AE, AllStoragePresentationContexts, evt
+from pynetdicom import AE, AllStoragePresentationContexts, StoragePresentationContexts, evt
 from pynetdicom.sop_class import (
     PatientRootQueryRetrieveInformationModelFind,
     PatientRootQueryRetrieveInformationModelMove,
@@ -55,6 +55,12 @@ class DicomGatewayServer:
         # C-MOVE — Patient Root and Study Root query models.
         ae.add_supported_context(PatientRootQueryRetrieveInformationModelMove)
         ae.add_supported_context(StudyRootQueryRetrieveInformationModelMove)
+
+        # C-MOVE sub-operations require SCU (requested) contexts so the
+        # gateway can open a sub-association to C-STORE instances to the
+        # move destination.
+        for cx in StoragePresentationContexts:
+            ae.add_requested_context(cx.abstract_syntax)
 
         return ae
 
