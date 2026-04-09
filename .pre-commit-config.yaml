@@ -17,3 +17,19 @@ repos:
       - id: ruff
         args: [--fix]
       - id: ruff-format
+
+  - repo: local
+    hooks:
+      - id: mypy
+        name: mypy
+        entry: mypy src/
+        language: system
+        types: [python]
+        pass_filenames: false
+
+      - id: pytest
+        name: pytest
+        entry: pytest tests/ -q --cov=dicom_gateway --cov-fail-under=85
+        language: system
+        types: [python]
+        pass_filenames: false

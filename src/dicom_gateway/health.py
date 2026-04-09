@@ -19,7 +19,7 @@ _server_ref: DicomGatewayServer | None = None
 class _HealthHandler(BaseHTTPRequestHandler):
     """Handles /healthz and /readyz HTTP requests."""
 
-    def do_GET(self) -> None:
+    def do_GET(self) -> None:  # noqa: N802
         if self.path == "/healthz":
             self._respond(200, {"status": "ok"})
         elif self.path == "/readyz":

@@ -24,6 +24,7 @@ def configure_logging(level: str = "INFO", fmt: str = "json") -> None:
 
     handler = logging.StreamHandler(sys.stdout)
 
+    formatter: logging.Formatter
     if fmt == "json":
         formatter = JsonFormatter(
             fmt="%(asctime)s %(name)s %(levelname)s %(message)s",

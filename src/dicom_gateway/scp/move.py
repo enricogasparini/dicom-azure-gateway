@@ -34,9 +34,11 @@ def handle_move(
     2. Number of instances to send
     3. For each instance: (status, dataset) tuples
     """
-    dest_ae = event.move_destination
+    dest_ae: str | bytes | None = event.move_destination
     if isinstance(dest_ae, bytes):
         dest_ae = dest_ae.decode(errors="replace")
+    if dest_ae is None:
+        dest_ae = ""
     dest_ae = dest_ae.strip()
 
     if dest_ae not in move_destinations:

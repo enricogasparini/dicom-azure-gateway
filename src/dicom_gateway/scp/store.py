@@ -26,7 +26,7 @@ def handle_store(event: Event, client: DICOMWebClient) -> int:
 
     try:
         # Get the raw DICOM bytes — avoids decoding the dataset.
-        raw = event.request.DataSet.getvalue()
+        raw = event.request.DataSet.getvalue()  # type: ignore[union-attr]
         if not raw:
             logger.warning(
                 "Empty dataset received for %s",
@@ -76,13 +76,13 @@ def _build_part10_bytes(event: Event, dataset_bytes: bytes) -> bytes:
     from pydicom.uid import UID
 
     file_meta = FileMetaDataset()
-    file_meta.MediaStorageSOPClassUID = UID(event.request.AffectedSOPClassUID)
-    file_meta.MediaStorageSOPInstanceUID = UID(event.request.AffectedSOPInstanceUID)
+    file_meta.MediaStorageSOPClassUID = UID(event.request.AffectedSOPClassUID)  # type: ignore[arg-type]
+    file_meta.MediaStorageSOPInstanceUID = UID(event.request.AffectedSOPInstanceUID)  # type: ignore[union-attr,arg-type]
     file_meta.TransferSyntaxUID = UID(event.context.transfer_syntax)
 
     buffer = BytesIO()
     # 128-byte preamble + DICM prefix.
     buffer.write(b"\x00" * 128 + b"DICM")
-    write_file_meta_info(buffer, file_meta)
+    write_file_meta_info(buffer, file_meta)  # type: ignore[arg-type]
     buffer.write(dataset_bytes)
     return buffer.getvalue()

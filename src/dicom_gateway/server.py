@@ -6,7 +6,7 @@ import logging
 from typing import TYPE_CHECKING
 
 from pynetdicom import AE, AllStoragePresentationContexts, StoragePresentationContexts, evt
-from pynetdicom.sop_class import (
+from pynetdicom.sop_class import (  # type: ignore[attr-defined]
     PatientRootQueryRetrieveInformationModelFind,
     PatientRootQueryRetrieveInformationModelMove,
     StudyRootQueryRetrieveInformationModelFind,
@@ -46,7 +46,7 @@ class DicomGatewayServer:
 
         # C-STORE — all standard storage SOP classes.
         for cx in AllStoragePresentationContexts:
-            ae.add_supported_context(cx.abstract_syntax)
+            ae.add_supported_context(cx.abstract_syntax)  # type: ignore[arg-type]
 
         # C-FIND — Patient Root and Study Root query models.
         ae.add_supported_context(PatientRootQueryRetrieveInformationModelFind)
@@ -60,11 +60,11 @@ class DicomGatewayServer:
         # gateway can open a sub-association to C-STORE instances to the
         # move destination.
         for cx in StoragePresentationContexts:
-            ae.add_requested_context(cx.abstract_syntax)
+            ae.add_requested_context(cx.abstract_syntax)  # type: ignore[arg-type]
 
         return ae
 
-    def _event_handlers(self) -> list[tuple[evt.InterventionEvent, ...]]:
+    def _event_handlers(self) -> list[tuple[object, ...]]:
         client = self._client
         move_dests = self._config.move_destinations
         return [
@@ -92,7 +92,7 @@ class DicomGatewayServer:
         self._server = self._ae.start_server(
             address,
             block=block,
-            evt_handlers=self._event_handlers(),
+            evt_handlers=self._event_handlers(),  # type: ignore[arg-type]
         )
 
     def stop(self) -> None:
