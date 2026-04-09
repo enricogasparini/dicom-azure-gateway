@@ -15,7 +15,7 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install tools
-        run: pip install ruff mypy
+        run: pip install ruff==0.15.9 mypy
       - name: Lint
         run: ruff check src/ tests/
       - name: Format check
