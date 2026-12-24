@@ -101,8 +101,20 @@ class TestCharacterSets:
             ("PatientName", "\\ISO 2022 IR 100", b"\x1b-AM\xfcller^J\xfcrgen"),
             ("PatientName", "\\ISO 2022 IR 100", b"\x1b-AM\xfcller=J\xfcrgen"),
             ("StudyDescription", "\\ISO 2022 IR 100", b"\x1b-A\xe0\x1b(B \xe9"),
+            ("PatientName", "\\ISO 2022 IR 58", b"\x1b$)A\xd5\xc5^\xd0\xa1"),
+            ("PatientName", "\\ISO 2022 IR 58", b"\x1b$)A\xd5\xc5\xff"),
+            ("PatientName", "\\ISO 2022 IR 87", b"\x1b$)A\xd5\xc5"),
         ],
-        ids=["other extension", "no escape", "next part", "next group", "back to ASCII"],
+        ids=[
+            "other extension",
+            "no escape",
+            "next part",
+            "next group",
+            "back to ASCII",
+            "next part in Chinese",
+            "invalid Chinese",
+            "undeclared Chinese",
+        ],
     )
     def test_bytes_outside_ascii_without_their_escape_sequence_are_refused(
         self,
@@ -129,6 +141,14 @@ class TestCharacterSets:
             ("StudyDescription", "\\ISO 2022 IR 100", b"CT \x1b-A\xe0^=\xe9", "CT à^=é"),
             ("StudyDescription", "\\ISO 2022 IR 149", b"CT \x1b$)C\xb1\xe8", "CT 김"),
             ("StudyDescription", "ISO 2022 IR 100\\ISO 2022 IR 101", b"CT \xe0", "CT à"),
+            # The example in DICOM PS3.5 section K.2.
+            (
+                "PatientName",
+                "\\ISO 2022 IR 58",
+                b"Zhang^XiaoDong=\x1b$)A\xd5\xc5^\x1b$)A\xd0\xa1\xb6\xab=",
+                "Zhang^XiaoDong=张^小东",
+            ),
+            ("StudyDescription", "\\ISO 2022 IR 58", b"CT \x1b$)A\xd0\xa1 1", "CT 小 1"),
         ],
     )
     def test_correctly_encoded_text_is_searched(
