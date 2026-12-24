@@ -1,10 +1,11 @@
-"""End an association whose peer stops part way, however long a slow peer takes.
+"""End an association whose peer stops part way, and keep one that is only slow.
 
 pynetdicom sends and receives without a time limit, so a peer that keeps its connection
 open but stops reading, or stops part way through a message, would hold an association
 for ever. A socket timeout counts only the free space in the send buffer, and
 TCP_USER_TIMEOUT also ends some connections to a peer that reads in bursts. This module
-therefore measures what the peer has taken.
+therefore measures what the peer has taken. TCP reports that only when the peer has freed
+part of its receive buffer, so the limit must be long enough for a slow peer to do that.
 """
 
 from __future__ import annotations

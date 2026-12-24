@@ -20,9 +20,9 @@ from dicom_gateway.scp.stalled import _LimitedSocket
 from .conftest import FIND, MOVE, Bench, gateway_log, identifier
 from .fake_dicomweb import SECONDARY_CAPTURE, FakeDicomWeb, make_instance
 
-LIMIT = 1.0
+LIMIT = 3.0
 STUDY = "1.2.826.0.1.1"
-RESULTS = 600
+RESULTS = 200
 
 
 @pytest.fixture
@@ -33,12 +33,30 @@ def wake() -> Iterator[threading.Event]:
     event.set()
 
 
+def _use_ethernet_segments(listener: socket.socket) -> None:
+    """Replace the 64 KB segments of a loopback connection.
+
+    A full receiver takes no more data until it has room for a whole segment.
+    """
+    listener.setsockopt(socket.IPPROTO_TCP, socket.TCP_MAXSEG, 1460)
+
+
+def _use_small_receive_buffer(sock: socket.socket) -> None:
+    """Let a slow reader show its progress often.
+
+    A full receiver reports nothing until it has freed part of its buffer. A small one
+    keeps that time far below LIMIT, even on a busy machine.
+    """
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 16384)
+
+
 @pytest.fixture
 def limited(bench: Bench) -> Bench:
     bench.server._ae.network_timeout = LIMIT
     bench.server._ae.dimse_timeout = LIMIT
     # Small buffers fill up quickly. Accepted sockets inherit this one.
     assert bench.server._server is not None
+    _use_ethernet_segments(bench.server._server.socket)
     bench.server._server.socket.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 65536)
     return bench
 
@@ -59,11 +77,6 @@ def _return_many_results(backend: FakeDicomWeb) -> None:
     backend.override = page
 
 
-def _keep_receive_buffer_small(event: Any) -> None:
-    # The gateway cannot see how much of this buffer the client has still to read.
-    event.assoc.dul.socket.socket.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 65536)
-
-
 def _search(port: int, on_data: Callable[[Any], None]) -> tuple[Any, Any, list[Any]]:
     """Run a search in the background with a client that calls on_data for each PDU."""
     client = AE(ae_title="SLOW_SCU")
@@ -72,7 +85,7 @@ def _search(port: int, on_data: Callable[[Any], None]) -> tuple[Any, Any, list[A
         "127.0.0.1",
         port,
         evt_handlers=[
-            (evt.EVT_CONN_OPEN, _keep_receive_buffer_small),
+            (evt.EVT_CONN_OPEN, lambda e: _use_small_receive_buffer(e.assoc.dul.socket.socket)),
             (evt.EVT_PDU_RECV, on_data),
         ],
     )
@@ -121,7 +134,7 @@ class TestClient:
         _search(limited.port, stop_reading)
 
         assert _ends(limited, within=8 * LIMIT)
-        assert "SLOW_SCU, because it took no data for 1 seconds" in gateway_log(caplog)
+        assert "SLOW_SCU, because it took no data for 3 seconds" in gateway_log(caplog)
         assert "DDDD" not in caplog.text
         assert STUDY not in gateway_log(caplog)
         limited.associate(FIND["study"]).release()  # the slot is free
@@ -132,10 +145,10 @@ class TestClient:
         _return_many_results(backend)
         started = time.monotonic()
 
-        assoc, thread, statuses = _search(limited.port, lambda event: time.sleep(0.005))
+        assoc, thread, statuses = _search(limited.port, lambda event: time.sleep(0.02))
         thread.join(60)
 
-        assert time.monotonic() - started > 4 * LIMIT
+        assert time.monotonic() - started > 1.5 * LIMIT
         assert len(statuses) == RESULTS + 1
         assert statuses[-1].Status == 0x0000
         assert "took no data" not in gateway_log(caplog)
@@ -155,7 +168,7 @@ class TestClient:
             evt.EVT_PDU_SENT, lambda event: last_sent.append(time.monotonic())
         )
 
-        assoc, thread, statuses = _search(limited.port, lambda event: time.sleep(0.01))
+        assoc, thread, statuses = _search(limited.port, lambda event: time.sleep(0.03))
         thread.join(60)
         finished = time.monotonic()
 
@@ -163,7 +176,7 @@ class TestClient:
         assert statuses[-1].Status == 0x0000
         time.sleep(LIMIT / 4)  # an abort would arrive after the results
         assert assoc.is_established
-        assert finished - last_sent[-1] > 1.3 * LIMIT
+        assert finished - last_sent[-1] > 1.1 * LIMIT
         assoc.release()
 
 
@@ -189,6 +202,8 @@ class Destination:
                 (evt.EVT_PDU_RECV, lambda event: on_data()),
             ],
         )
+        _use_ethernet_segments(self._server.socket)
+        _use_small_receive_buffer(self._server.socket)
         self.address = ("127.0.0.1", self._server.server_address[1])
 
     def close(self) -> None:
@@ -241,7 +256,7 @@ class TestDestination:
         assert final.Status == 0xA702
         assert final.NumberOfFailedSuboperations == 1
         assert _ends(limited, within=8 * LIMIT)
-        assert "DEST, because it took no data for 1 seconds" in gateway_log(caplog)
+        assert "DEST, because it took no data for 3 seconds" in gateway_log(caplog)
         assert "SYNTH" not in gateway_log(caplog).upper()
         wake.set()
         destination.close()
@@ -255,7 +270,7 @@ class TestDestination:
 
         final = _move(limited, backend, destination)
 
-        assert time.monotonic() - started > 4 * LIMIT
+        assert time.monotonic() - started > 1.5 * LIMIT
         assert final is not None
         assert final.Status == 0x0000
         assert destination.received == 1
@@ -289,7 +304,7 @@ class TestUnfinishedMessages:
             time.sleep(LIMIT / 4)
             assert _open(limited) == 1
             assert _ends(limited, within=8 * LIMIT)
-        assert "it stopped part way through a message for 1 seconds" in gateway_log(caplog)
+        assert "it stopped part way through a message for 3 seconds" in gateway_log(caplog)
 
     def test_unfinished_message_ends_the_association(
         self, limited: Bench, caplog: pytest.LogCaptureFixture
