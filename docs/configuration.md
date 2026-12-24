@@ -111,7 +111,7 @@ The log identifies instances, so treat it as sensitive.
 |---|---|
 | `DEBUG` | Nothing beyond `INFO` in the current code |
 | `INFO` | Operation types, AE titles, SOP instance UIDs, query levels, instance counts and HTTP status codes |
-| `WARNING` | Refused queries and moves, with the name of the attribute but not its value. Unknown move destinations, instances that a move left out or a destination refused, empty datasets and stores with a warning |
+| `WARNING` | Refused queries and moves, with the name of the attribute but not its value. Storage contexts that the gateway refused, with the calling AE title, and transfer syntaxes that a move could not offer. Unknown move destinations, instances that a move left out or a destination refused, empty datasets and stores with a warning |
 | `ERROR` | Failures, with a stack trace. For an unexpected error, the log gives its type and location but not its text, which could hold patient data |
 
 A failed search logs the HTTP status or the type of error. It leaves out the search URL, because the URL holds query values such as `PatientID` and `PatientName`.

@@ -23,13 +23,14 @@ These limits follow from the current code:
 | pynetdicom connects to the destination before the gateway can report why it refuses a C-MOVE. | If the destination is down, the client receives `0xA801` whatever the real cause. The log gives that cause. |
 | C-STORE checks the response against the SOP instance UID in the command, not the one in the dataset. | If a sender gives two different UIDs, it receives `0xC000` although Azure holds the instance under the UID in the dataset. |
 | One association can offer at most 128 presentation contexts. | If a move finds instances of more than 128 SOP classes, those of the other classes fail. The log says so, and the response counts them. |
-| Azure accepts only transfer syntaxes with explicit value representations. | The gateway accepts Implicit VR Little Endian from a sender and forwards it without converting it, so Azure does not accept it. The sender sees an error. |
+| Azure accepts only transfer syntaxes with explicit value representations. | The gateway does not accept images in Implicit VR Little Endian. A sender that offers nothing else cannot store. [Transfer syntaxes](#transfer-syntaxes) gives the reason. |
 | One failed retrieval ends the whole move. | The gateway does not send the instances that remain, and the response counts them as failed. |
-| The gateway accepts no compressed transfer syntaxes. | It rejects a sender that offers only a compressed syntax such as JPEG 2000. C-MOVE cannot forward an instance that Azure holds compressed. |
+| The gateway never compresses or decompresses an image. | C-MOVE can send a compressed image only to a destination that accepts the same syntax. For any other destination, that instance fails, and the log says so. |
 | Azure cannot filter on every attribute. | C-FIND and C-MOVE refuse a filter outside the [query attributes](#query-attributes), such as `StudyTime` or `PatientSex`, with `0xA900`. |
 | Azure ignores case when it matches, and ignores accents in names. | C-FIND can return a patient whose ID differs only in case. C-MOVE leaves out such a patient and logs the number of instances. If nothing is left to send, it fails. |
 | The gateway asks for no extra fields, so Azure returns only its default attributes and those used as filters. | An attribute such as `StudyTime` or `PatientSex` comes back empty even when Azure holds a value. |
 | Azure cannot match wildcards. | The gateway refuses a value that contains `*` or `?` with `0xA900`. The exception is `*` alone, which means no filter, but not in a UID or in a key that a move needs. |
+| A destination that accepts only Implicit VR gets each dataset encoded again. | If a text value is not valid in the character set that the image declares, the characters that do not fit arrive as replacement characters. |
 | A `PATIENT` query searches instances. | It returns one result for each instance, so the same patient can appear many times. |
 
 ## Presentation contexts
@@ -41,18 +42,39 @@ These limits follow from the current code:
 | Supported (SCP) | Patient Root and Study Root Query/Retrieve, Find and Move |
 | Requested (SCU) | The storage SOP classes of the instances that a C-MOVE finds, for its C-STORE sub-operations |
 
-A move can include every storage class that the gateway accepts, up to the limit of 128 for each association. If Azure does not give the class of an instance, the gateway fills the list with the common storage classes in `StoragePresentationContexts`.
+A move can include every storage class that the gateway accepts, up to the limit of 128 contexts for each association. Compressed images reach that limit [sooner](#syntaxes-for-a-move). If Azure does not give the class of an instance, the gateway fills the list with the common storage classes in `StoragePresentationContexts`.
 
 ## Transfer syntaxes
 
-The gateway sets no transfer syntaxes of its own, so every context uses the pynetdicom defaults:
+The gateway accepts images only in syntaxes that Azure stores, and forwards them without a change. If a sender offers more than one of them in a presentation context, the gateway takes the first in this order:
 
-| Transfer syntax | UID |
+| Transfer syntax for images | UID |
 |---|---|
-| Implicit VR Little Endian | `1.2.840.10008.1.2` |
 | Explicit VR Little Endian | `1.2.840.10008.1.2.1` |
+| JPEG 2000 Lossless | `1.2.840.10008.1.2.4.90` |
+| JPEG Lossless, First-Order Prediction (Selection Value 1) | `1.2.840.10008.1.2.4.70` |
+| JPEG Lossless (Process 14) | `1.2.840.10008.1.2.4.57` |
+| RLE Lossless | `1.2.840.10008.1.2.5` |
+| JPEG 2000 | `1.2.840.10008.1.2.4.91` |
+| JPEG Baseline (Process 1) | `1.2.840.10008.1.2.4.50` |
 | Deflated Explicit VR Little Endian | `1.2.840.10008.1.2.1.99` |
 | Explicit VR Big Endian | `1.2.840.10008.1.2.2` |
+
+Microsoft's [conformance statement](https://learn.microsoft.com/en-us/azure/healthcare-apis/dicom/dicom-services-conformance-statement-v2) gives one rule for a store, which is that the syntax must have explicit value representations. It does not list syntaxes for a store, and it never mentions the deflated one. The gateway accepts only the compressed syntaxes that the statement lists under "Retrieve transfer syntax", because Azure can also convert those for other clients. The refusal of any other, such as JPEG-LS, is a choice of this gateway and not a rule of Azure.
+
+The log names each sender whose storage contexts the gateway refuses, with the SOP classes and the syntaxes that it offered.
+
+The gateway refuses Implicit VR Little Endian for images, although DICOM makes it the default. Azure does not store it, and a conversion has to guess the type of private attributes and of some others. A wrong guess can change the meaning of a value, such as turning a negative number into a large positive one. Queries, moves and C-ECHO still accept it.
+
+### Syntaxes for a move
+
+C-MOVE retrieves each instance in the syntax that Azure holds, and offers the destination every syntax in the table for each storage class. If the destination accepts the syntax of the instance, the instance arrives in it.
+
+If the destination does not accept it, pynetdicom converts between Implicit, Explicit and Deflated Explicit VR Little Endian. In Implicit VR, private attributes lose their type. A compressed instance, or one in Explicit VR Big Endian, fails instead.
+
+Each storage class needs 10 presentation contexts for this, so a move with more than 12 classes cannot offer every syntax. The gateway leaves out Explicit VR Big Endian first, then Deflated, JPEG Lossless (Process 14), RLE Lossless and JPEG 2000. JPEG Baseline stays for every class up to 42 classes.
+
+The log names each syntax that the gateway did not offer, with its classes. A compressed or big-endian instance in one of them fails.
 
 ## Association settings
 
@@ -128,7 +150,10 @@ Each match holds the attributes that the client asked for, and these two:
 
 UTF-8 can carry every character that Azure returns. A name keeps its `Alphabetic`, `Ideographic` and `Phonetic` parts. If a value is not valid Unicode, the query fails with `0xC000`.
 
-The gateway reads the query in the character set that it declares. It refuses a filter with characters outside ASCII if the query declares no character set, an unknown one or only the default `ISO_IR 6`, because it could search for the wrong text.
+The gateway reads the query in the character set that it declares. It refuses a filter with characters outside ASCII in these cases, because it could search for the wrong text:
+
+- The query declares no character set, an unknown one or only the default `ISO_IR 6`.
+- The query declares ASCII with an extension, such as `\ISO 2022 IR 100`, but the characters do not follow the escape sequence of that extension.
 
 ## Status codes
 

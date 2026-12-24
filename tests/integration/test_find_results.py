@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import struct
 from typing import Any
 
 import pytest
+from pydicom.datadict import dictionary_VR
+from pydicom.dataset import Dataset
+from pydicom.tag import Tag
 
 from .conftest import Bench, gateway_log, identifier
 from .fake_dicomweb import FakeDicomWeb, make_instance
@@ -14,6 +18,21 @@ SERIES = "1.2.826.0.1.1.1"
 REFUSED = 0xA900
 
 NAMES = ["Müller^Jürgen", "Wałęsa^Lech", "Иванов^Иван", "Yamada^Tarou=山田^太郎=やまだ^たろう"]
+
+
+def _send_as_is(
+    monkeypatch: pytest.MonkeyPatch, keyword: str, character_set: str, raw: bytes
+) -> None:
+    """Make the client send a query with these bytes, which pydicom would encode correctly."""
+
+    def element(keyword: str, value: bytes) -> bytes:
+        tag, vr = Tag(keyword), dictionary_VR(keyword).encode()
+        value += b" " * (len(value) % 2)
+        return struct.pack("<HH2sH", tag.group, tag.element, vr, len(value)) + value
+
+    query = element("SpecificCharacterSet", character_set.encode())
+    query += element("QueryRetrieveLevel", b"STUDY") + element(keyword, raw)
+    monkeypatch.setattr("pynetdicom.association.encode", lambda *args: query)
 
 
 @pytest.mark.integration
@@ -46,6 +65,7 @@ class TestCharacterSets:
             ("ISO_IR 101", NAMES[1]),
             ("ISO_IR 144", NAMES[2]),
             (["", "ISO 2022 IR 87"], NAMES[3]),
+            (["", "ISO 2022 IR 149"], "Hong^Gildong=洪^吉洞=홍^길동"),
             *[("ISO_IR 192", name) for name in NAMES],
         ],
     )
@@ -72,6 +92,78 @@ class TestCharacterSets:
             query.SpecificCharacterSet = character_set
         assert bench.find(query) == (REFUSED, [])
         assert backend.requests == []
+
+    @pytest.mark.parametrize(
+        ("keyword", "character_set", "raw"),
+        [
+            ("PatientName", "\\ISO 2022 IR 87", "Müller".encode()),
+            ("PatientName", "ISO 2022 IR 6\\ISO 2022 IR 100", b"M\xfcller"),
+            ("PatientName", "\\ISO 2022 IR 100", b"\x1b-AM\xfcller^J\xfcrgen"),
+            ("PatientName", "\\ISO 2022 IR 100", b"\x1b-AM\xfcller=J\xfcrgen"),
+            ("StudyDescription", "\\ISO 2022 IR 100", b"\x1b-A\xe0\x1b(B \xe9"),
+            ("PatientName", "\\ISO 2022 IR 58", b"\x1b$)A\xd5\xc5^\xd0\xa1"),
+            ("PatientName", "\\ISO 2022 IR 58", b"\x1b$)A\xd5\xc5\xff"),
+            ("PatientName", "\\ISO 2022 IR 87", b"\x1b$)A\xd5\xc5"),
+        ],
+        ids=[
+            "other extension",
+            "no escape",
+            "next part",
+            "next group",
+            "back to ASCII",
+            "next part in Chinese",
+            "invalid Chinese",
+            "undeclared Chinese",
+        ],
+    )
+    def test_bytes_outside_ascii_without_their_escape_sequence_are_refused(
+        self,
+        bench: Bench,
+        backend: FakeDicomWeb,
+        monkeypatch: pytest.MonkeyPatch,
+        keyword: str,
+        character_set: str,
+        raw: bytes,
+    ) -> None:
+        _send_as_is(monkeypatch, keyword, character_set, raw)
+        assert bench.find(Dataset()) == (REFUSED, [])
+        assert backend.requests == []
+
+    @pytest.mark.parametrize(
+        ("keyword", "character_set", "raw", "text"),
+        [
+            (
+                "PatientName",
+                "\\ISO 2022 IR 100",
+                b"\x1b-AM\xfcller^\x1b-AJ\xfcrgen",
+                "Müller^Jürgen",
+            ),
+            ("StudyDescription", "\\ISO 2022 IR 100", b"CT \x1b-A\xe0^=\xe9", "CT à^=é"),
+            ("StudyDescription", "\\ISO 2022 IR 149", b"CT \x1b$)C\xb1\xe8", "CT 김"),
+            ("StudyDescription", "ISO 2022 IR 100\\ISO 2022 IR 101", b"CT \xe0", "CT à"),
+            # The example in DICOM PS3.5 section K.2.
+            (
+                "PatientName",
+                "\\ISO 2022 IR 58",
+                b"Zhang^XiaoDong=\x1b$)A\xd5\xc5^\x1b$)A\xd0\xa1\xb6\xab=",
+                "Zhang^XiaoDong=张^小东",
+            ),
+            ("StudyDescription", "\\ISO 2022 IR 58", b"CT \x1b$)A\xd0\xa1 1", "CT 小 1"),
+        ],
+    )
+    def test_correctly_encoded_text_is_searched(
+        self,
+        bench: Bench,
+        backend: FakeDicomWeb,
+        monkeypatch: pytest.MonkeyPatch,
+        keyword: str,
+        character_set: str,
+        raw: bytes,
+        text: str,
+    ) -> None:
+        _send_as_is(monkeypatch, keyword, character_set, raw)
+        assert bench.find(Dataset())[0] == 0x0000
+        assert backend.searches() == [("/v2/studies", {keyword: text})]
 
     def test_ascii_value_in_the_default_character_set_is_searched(
         self, bench: Bench, backend: FakeDicomWeb

@@ -21,6 +21,7 @@ The SCP layer in `src/dicom_gateway/scp/` uses [pynetdicom](https://pydicom.gith
 | `store.py` | `EVT_C_STORE` | Returns an integer status |
 | `find.py` | `EVT_C_FIND` | Generator yielding (status, dataset) tuples |
 | `move.py` | `EVT_C_MOVE` | Generator yielding the destination, the count, then (status, dataset) tuples |
+| `association.py` | `EVT_ACCEPTED` | Logs the storage contexts that the gateway refused |
 | `errors.py` | None, shared by the handlers | Logs an unexpected error by type and location, without its text |
 
 Each handler receives the pynetdicom event and a DICOMWeb client instance. The server injects the client when it registers the handler, through the 3-tuple handler binding in pynetdicom.
@@ -35,9 +36,9 @@ The mapping layer in `src/dicom_gateway/mapping/` holds pure functions with no s
 |---|---|
 | `query.py` | Finds the query level and maps C-FIND and C-MOVE keys to QIDO-RS filters. Raises `IdentifierError` for a key that Azure cannot filter on |
 | `response.py` | Converts QIDO-RS responses back into pydicom `Dataset` objects. The responses are DICOM+JSON, keyed by hexadecimal tags such as `"00100010"` |
-| `status.py` | Defines the DICOM status codes, and functions that map HTTP status codes to them |
+| `status.py` | Defines the DICOM status codes that the handlers return |
 
-The handlers use the status constants but do not call the mapping functions in `status.py`. [Status codes](dicom-behaviour.md#status-codes) lists what each handler returns.
+[Status codes](dicom-behaviour.md#status-codes) lists what each handler returns.
 
 ### DICOMWeb client layer
 
@@ -60,6 +61,7 @@ The token provider caches the access token and refreshes it when it is within 5 
 |---|---|
 | `server.py` | Sets up the Application Entity (AE), with its presentation contexts and handlers, and manages the server lifecycle |
 | `config.py` | Loads environment variables into an immutable frozen dataclass, and checks the required field in `validate()` |
+| `transfer_syntaxes.py` | Lists the [transfer syntaxes](dicom-behaviour.md#transfer-syntaxes) that the gateway accepts from a sender and offers to a destination |
 | `logging.py` | Configures JSON logs for aggregation, or plain text for local development. Keeps patient data out of library messages |
 | `health.py` | Serves the liveness and readiness endpoints over HTTP on a separate port |
 | `__main__.py` | Entry point for `python -m dicom_gateway`. Loads the configuration and starts the health endpoint, if enabled, before the server. On `SIGINT` or `SIGTERM`, lets open associations finish within a [limit](configuration.md#shutdown) |
@@ -110,7 +112,7 @@ C-MOVE is the most complex operation, because each instance needs its own sub-op
 1. The handler looks up the destination AE title in the configured registry.
 2. It checks that the keys limit the move, and refuses it if they do not.
 3. It finds the matching instances through QIDO-RS, reading every page and checking for cancellation after each result. It leaves out, counts and logs any whose identifiers differ from the request in case.
-4. It passes the address, port, SOP classes and instance count to pynetdicom, which opens an association to the destination for those classes.
+4. It passes the address, port, SOP classes and instance count to pynetdicom, which opens an association to the destination for those classes in each supported transfer syntax.
 5. It retrieves each instance through WADO-RS and decodes it into a pydicom `Dataset`. It checks the instance UID and the length of uncompressed pixel data.
 6. It passes each dataset to pynetdicom, which sends it to the destination by C-STORE. It logs any answer other than success.
 7. It checks for cancellation again before each instance.

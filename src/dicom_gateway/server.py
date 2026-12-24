@@ -17,10 +17,12 @@ from pynetdicom.sop_class import (  # type: ignore[attr-defined]
 )
 
 from dicom_gateway.dicomweb.azure_client import AzureDICOMWebClient
+from dicom_gateway.scp.association import handle_accepted
 from dicom_gateway.scp.echo import handle_echo
 from dicom_gateway.scp.find import handle_find
 from dicom_gateway.scp.move import handle_move
 from dicom_gateway.scp.store import handle_store
+from dicom_gateway.transfer_syntaxes import STORE_SYNTAXES
 
 if TYPE_CHECKING:
     from pynetdicom.transport import ThreadedAssociationServer
@@ -57,7 +59,7 @@ class DicomGatewayServer:
 
         # C-STORE — all standard storage SOP classes.
         for cx in AllStoragePresentationContexts:
-            ae.add_supported_context(cx.abstract_syntax)  # type: ignore[arg-type]
+            ae.add_supported_context(cx.abstract_syntax, list(STORE_SYNTAXES))  # type: ignore[arg-type]
 
         # C-FIND — Patient Root and Study Root query models.
         ae.add_supported_context(PatientRootQueryRetrieveInformationModelFind)
@@ -79,6 +81,7 @@ class DicomGatewayServer:
         client = self._client
         move_dests = self._config.move_destinations
         return [
+            (evt.EVT_ACCEPTED, handle_accepted),
             (evt.EVT_C_ECHO, handle_echo, [client]),
             (evt.EVT_C_STORE, handle_store, [client]),
             (evt.EVT_C_FIND, handle_find, [client]),

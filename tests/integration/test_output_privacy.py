@@ -87,7 +87,8 @@ from tests.integration.fake_dicomweb import FakeDicomWeb, make_instance, to_byte
 
 configure_logging("DEBUG", "text")
 backend = FakeDicomWeb()
-bench = Bench(backend)
+# Takes implicit VR only, so that pynetdicom has to convert each instance.
+bench = Bench(backend, destination_syntaxes=["1.2.840.10008.1.2"])
 
 ds = make_instance(PatientID="ZZID", PatientName="ZZNAME^Żebra", StudyDate="ZZDATE",
                    SpecificCharacterSet="ISO_IR 192", StudyInstanceUID="1.2.3",

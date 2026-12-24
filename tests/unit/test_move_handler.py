@@ -64,7 +64,7 @@ class TestHandleMove:
         # First yield: (address, port, association options)
         assert results[0][:2] == ("192.168.1.100", 11112)
         contexts = results[0][2]["contexts"]
-        assert [cx.abstract_syntax for cx in contexts] == ["1.2.840.10008.5.1.4.1.1.2"]
+        assert {cx.abstract_syntax for cx in contexts} == {"1.2.840.10008.5.1.4.1.1.2"}
         # Second yield: count
         assert results[1] == 1
         # Third yield: (PENDING, dataset)

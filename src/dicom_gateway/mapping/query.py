@@ -68,6 +68,17 @@ _NOT_KEYS = frozenset({"QueryRetrieveLevel", "SpecificCharacterSet"})
 # The default character set, which is ASCII. pydicom reads it as Latin-1 instead.
 _ASCII_ONLY = frozenset({"", "ISO_IR 6", "ISO 2022 IR 6"})
 
+# Text that follows the escape sequence of another character set. A return to
+# ASCII, or a character that resets the character set, ends it.
+_EXTENDED_TEXT = re.compile(rb"\x1b(?!\(B)[^\x1b\r\n\t\f]*")
+_EXTENDED_NAME = re.compile(rb"\x1b(?!\(B)[^\x1b\r\n\t\f^=]*")
+
+
+# Chinese (GB 2312). pydicom decodes this text but leaves the escape sequence in it.
+_GB2312 = "ISO 2022 IR 58"
+_GB2312_ESCAPE = "\x1b$)A"
+_GB2312_TEXT = re.compile(rb"\x1b\$\)A([^\x1b]*)")
+
 
 class IdentifierError(Exception):
     """The gateway cannot apply a request identifier as it stands.
@@ -139,8 +150,12 @@ def _read_filters(identifier: Dataset, level: str) -> dict[str, list[str]]:
         name in python_encoding for name in declared
     )
 
+    ascii_first = not declared or declared[0] in _ASCII_ONLY
+
     filters: dict[str, list[str]] = {}
-    for elem in identifier:
+    for tag in sorted(identifier.keys()):
+        raw = identifier.get_item(tag).value  # bytes, until pydicom decodes the element
+        elem = identifier[tag]
         if elem.keyword in _NOT_KEYS or elem.tag.element == 0 or elem.tag.is_private_creator:
             continue
         if _matches_everything(elem):
@@ -151,7 +166,11 @@ def _read_filters(identifier: Dataset, level: str) -> dict[str, list[str]]:
         if elem.keyword in _UID_KEYS:
             filters[elem.keyword] = _uids(elem, level)
         else:
-            filters[elem.keyword] = [_text(elem, readable)]
+            escaped = not ascii_first or _is_escaped(raw, elem.VR)
+            text = str(elem.value)
+            if ascii_first and _GB2312 in declared and _is_gb2312(raw):
+                text = text.replace(_GB2312_ESCAPE, "")
+            filters[elem.keyword] = [_text(elem, text, readable and escaped)]
     return filters
 
 
@@ -165,6 +184,31 @@ def _matches_everything(elem: DataElement) -> bool:
     return not str(elem.value).strip(ignored)
 
 
+def _is_escaped(raw: object, vr: str) -> bool:
+    """Return whether an escape sequence comes before all text outside ASCII.
+
+    Applies if the first character set is ASCII. pydicom reads any other byte as
+    Latin-1, without a warning.
+    """
+    extended = _EXTENDED_NAME if vr == "PN" else _EXTENDED_TEXT
+    return not isinstance(raw, bytes) or extended.sub(b"", raw).isascii()
+
+
+def _is_gb2312(raw: object) -> bool:
+    """Return whether all text after a GB 2312 escape sequence is valid.
+
+    If it is not, pydicom reads it as Latin-1 instead.
+    """
+    if not isinstance(raw, bytes):
+        return False
+    try:
+        for text in _GB2312_TEXT.findall(raw):
+            text.decode("gb2312")
+    except UnicodeDecodeError:
+        return False
+    return True
+
+
 def _uids(elem: DataElement, level: str) -> list[str]:
     """Return the UIDs of a key, without repeats. Only the level's own key can be a list."""
     values: Iterable[str] = [elem.value] if isinstance(elem.value, str) else elem.value
@@ -176,12 +220,12 @@ def _uids(elem: DataElement, level: str) -> list[str]:
     return uids
 
 
-def _text(elem: DataElement, readable: bool) -> str:
+def _text(elem: DataElement, text: str, readable: bool) -> str:
     """Return the value of a key that is not a UID, if Azure can match it."""
     keyword = elem.keyword
     if elem.VM > 1:
         raise IdentifierError(f"{keyword} has several values")
-    value = str(elem.value).strip(" \0")
+    value = text.strip(" \0")
     if "*" in value or "?" in value:
         raise IdentifierError(f"{keyword} has a wildcard, which Azure cannot match")
     if "\ufffd" in value or not value.isprintable() or not (value.isascii() or readable):

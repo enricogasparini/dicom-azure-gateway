@@ -1,4 +1,4 @@
-"""Map between HTTP status codes and DICOM status codes."""
+"""The DICOM status codes that the gateway returns."""
 
 from __future__ import annotations
 
@@ -15,17 +15,3 @@ OUT_OF_RESOURCES = 0xA700
 IDENTIFIER_REFUSED = 0xA900
 # C-MOVE "Unable to calculate number of matches" (DICOM PS3.4, Table C.4-2).
 MOVE_MATCHES_UNKNOWN = 0xA701
-
-
-def http_to_dicom_find_status(http_status: int) -> int:
-    """Map an HTTP status code from QIDO-RS to a C-FIND DICOM status."""
-    if 200 <= http_status < 300:
-        return SUCCESS
-    return FAILURE
-
-
-def http_to_dicom_move_status(http_status: int) -> int:
-    """Map an HTTP status code from WADO-RS to a C-MOVE sub-op status."""
-    if 200 <= http_status < 300:
-        return SUCCESS
-    return FAILURE
