@@ -11,6 +11,7 @@ from pydicom.uid import UID
 from pynetdicom import AllStoragePresentationContexts
 
 if TYPE_CHECKING:
+    from pynetdicom.association import Association
     from pynetdicom.events import Event
 
 logger = logging.getLogger(__name__)
@@ -45,7 +46,7 @@ def handle_accepted(event: Event) -> None:
             key = (level, uid_names(offered[cx.context_id]))
             refused.setdefault(key, []).append(uid)
 
-    caller = _caller(event)
+    caller = peer_title(assoc)
     for (level, syntaxes), classes in refused.items():
         logger.log(
             level,
@@ -64,7 +65,7 @@ def handle_rejected(event: Event) -> None:
     """
     answer = event.assoc.acceptor.primitive
     if (answer.result_source, answer.diagnostic) == _LOCAL_LIMIT_EXCEEDED:  # type: ignore[union-attr]
-        caller = _caller(event)
+        caller = peer_title(event.assoc)
         logger.warning(
             "Refused an association from %s, because the limit of %d open associations is reached",
             caller,
@@ -73,20 +74,21 @@ def handle_rejected(event: Event) -> None:
         )
 
 
-def handle_dimse_sent(event: Event) -> None:
-    """Handle EVT_DIMSE_SENT: count the idle time of the peer from this message.
+def handle_sent(event: Event) -> None:
+    """Handle EVT_DIMSE_SENT and EVT_PDU_SENT: count the idle time of the peer from now.
 
     pynetdicom counts it from the last data that the peer sent, and so counts the
     time that a handler takes. It would abort the association straight after a long
-    operation. This event comes before pynetdicom checks the time again. pynetdicom
-    has no public way to restart its timer.
+    operation. EVT_DIMSE_SENT comes before pynetdicom checks the time again, and
+    EVT_PDU_SENT covers a slow peer that is still taking the answer. pynetdicom has no
+    public way to restart its timer.
     """
     event.assoc.dul._idle_timer.restart()
 
 
-def _caller(event: Event) -> str:
-    """Return the AE title of the sender, for the log."""
-    title = str(event.assoc.requestor.ae_title)
+def peer_title(assoc: Association) -> str:
+    """Return the AE title of the other end of an association, for the log."""
+    title = str((assoc.acceptor if assoc.is_requestor else assoc.requestor).ae_title)
     return "".join(c if c.isprintable() else "?" for c in title).strip()
 
 

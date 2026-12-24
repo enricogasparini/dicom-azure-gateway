@@ -23,7 +23,8 @@ The SCP layer in `src/dicom_gateway/scp/` uses [pynetdicom](https://pydicom.gith
 | `move.py` | `EVT_C_MOVE` | Generator yielding the destination, the count, then (status, dataset) tuples |
 | `association.py` | `EVT_ACCEPTED` | Logs the storage contexts that the gateway refused |
 | `association.py` | `EVT_REJECTED` | Logs an association that the gateway refused at the limit |
-| `association.py` | `EVT_DIMSE_SENT` | Restarts the pynetdicom idle timer, so that a long operation does not count as silence from the peer |
+| `association.py` | `EVT_DIMSE_SENT`, `EVT_PDU_SENT` | Restarts the pynetdicom idle timer, so that a long operation does not count as silence from the peer |
+| `stalled.py` | `EVT_CONN_OPEN` | Closes an association whose peer takes no data, and lets a slow move destination take a whole instance before the wait for its answer starts |
 | `results.py` | None, shared by `find.py` and `move.py` | Compares each search result with the patient ID and UIDs of the request |
 | `errors.py` | None, shared by the handlers | Logs an unexpected error by type and location, without its text |
 

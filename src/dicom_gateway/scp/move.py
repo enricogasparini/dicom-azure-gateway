@@ -28,6 +28,7 @@ from dicom_gateway.mapping.status import (
 from dicom_gateway.scp.association import uid_names
 from dicom_gateway.scp.errors import log_unexpected_error
 from dicom_gateway.scp.results import extract_uid, first_value, is_in_scope
+from dicom_gateway.scp.stalled import wait_for_slow_destination
 from dicom_gateway.transfer_syntaxes import CONVERTIBLE_SYNTAXES, EXACT_SYNTAXES
 
 if TYPE_CHECKING:
@@ -154,6 +155,7 @@ def handle_move(
         {
             "contexts": _contexts_for(instances),
             "evt_handlers": [
+                (evt.EVT_CONN_OPEN, wait_for_slow_destination),
                 (evt.EVT_ESTABLISHED, _allow_slow_retrieval),
                 (evt.EVT_DIMSE_RECV, _log_store_response),
             ],

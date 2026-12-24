@@ -1,0 +1,239 @@
+"""Integration test: a peer that stops reading loses its association, and a slow one does not."""
+
+from __future__ import annotations
+
+import json
+import socket
+import threading
+import time
+from collections.abc import Callable, Iterator
+from typing import Any
+
+import pytest
+from pydicom.dataset import Dataset
+from pydicom.uid import ExplicitVRLittleEndian
+from pynetdicom import AE, evt
+
+from .conftest import FIND, MOVE, Bench, gateway_log, identifier
+from .fake_dicomweb import SECONDARY_CAPTURE, FakeDicomWeb, make_instance
+
+LIMIT = 1.0
+STUDY = "1.2.826.0.1.1"
+RESULTS = 600
+
+
+@pytest.fixture
+def wake() -> Iterator[threading.Event]:
+    """Set at the end, so that a peer that stopped reading can end in every case."""
+    event = threading.Event()
+    yield event
+    event.set()
+
+
+@pytest.fixture
+def limited(bench: Bench) -> Bench:
+    bench.server._ae.network_timeout = LIMIT
+    bench.server._ae.dimse_timeout = LIMIT
+    # Small buffers fill up quickly. Accepted sockets inherit this one.
+    assert bench.server._server is not None
+    bench.server._server.socket.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 65536)
+    return bench
+
+
+def _return_many_results(backend: FakeDicomWeb) -> None:
+    def page(method: str, path: str) -> tuple[int, bytes]:
+        params = backend.requests[-1][2]
+        first = int(params["offset"])
+        results = [
+            {
+                "0020000D": {"vr": "UI", "Value": [f"{STUDY}.{n}"]},
+                "00081030": {"vr": "LO", "Value": ["D" * 4000]},
+            }
+            for n in range(first, min(first + int(params["limit"]), RESULTS))
+        ]
+        return (200, json.dumps(results).encode()) if results else (204, b"")
+
+    backend.override = page
+
+
+def _search(port: int, on_data: Callable[[Any], None]) -> tuple[Any, Any, list[Any]]:
+    """Run a search in the background with a client that calls on_data for each PDU."""
+    client = AE(ae_title="SLOW_SCU")
+    client.add_requested_context(FIND["study"])
+    assoc = client.associate("127.0.0.1", port, evt_handlers=[(evt.EVT_PDU_RECV, on_data)])
+    assert assoc.is_established
+    statuses: list[Any] = []
+
+    def run() -> None:
+        query = identifier("STUDY", StudyInstanceUID="", StudyDescription="")
+        statuses.extend(status for status, _ in assoc.send_c_find(query, FIND["study"]))
+
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    return assoc, thread, statuses
+
+
+def _open(bench: Bench) -> int:
+    return len(bench.server._ae.active_associations)
+
+
+def _ends(bench: Bench, within: float) -> bool:
+    deadline = time.monotonic() + within
+    while _open(bench) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    return not _open(bench)
+
+
+@pytest.mark.integration
+class TestClient:
+    def test_client_that_stops_reading_loses_its_association(
+        self,
+        limited: Bench,
+        backend: FakeDicomWeb,
+        wake: threading.Event,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        _return_many_results(backend)
+        limited.server._ae.maximum_associations = 1
+        # The first PDU is the answer to the association request.
+        received: list[None] = []
+
+        def stop_reading(event: Any) -> None:
+            received.append(None)
+            if len(received) > 3:
+                wake.wait()
+
+        _search(limited.port, stop_reading)
+
+        assert _ends(limited, within=8 * LIMIT)
+        assert "SLOW_SCU, because it took no data for 1 seconds" in gateway_log(caplog)
+        assert "DDDD" not in caplog.text
+        assert STUDY not in gateway_log(caplog)
+        limited.associate(FIND["study"]).release()  # the slot is free
+
+    def test_slow_client_receives_every_result(
+        self, limited: Bench, backend: FakeDicomWeb, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        _return_many_results(backend)
+        started = time.monotonic()
+
+        assoc, thread, statuses = _search(limited.port, lambda event: time.sleep(0.005))
+        thread.join(60)
+
+        assert time.monotonic() - started > 4 * LIMIT
+        assert len(statuses) == RESULTS + 1
+        assert statuses[-1].Status == 0x0000
+        assert "took no data" not in gateway_log(caplog)
+        # The time that the results took to arrive does not count as silence.
+        time.sleep(LIMIT / 4)
+        assert assoc.is_established
+        assoc.release()
+
+
+class Destination:
+    """A move destination that calls on_data for each PDU, and on_store for each instance."""
+
+    def __init__(self, on_data: Callable[[], None], on_store: Callable[[], None]) -> None:
+        self.received = 0
+
+        def store(event: Any) -> int:
+            on_store()
+            self.received += 1
+            return 0x0000
+
+        destination = AE(ae_title="DEST")
+        destination.network_timeout = 30
+        destination.add_supported_context(SECONDARY_CAPTURE, ExplicitVRLittleEndian)
+        self._server = destination.start_server(
+            ("127.0.0.1", 0),
+            block=False,
+            evt_handlers=[
+                (evt.EVT_C_STORE, store),
+                (evt.EVT_PDU_RECV, lambda event: on_data()),
+            ],
+        )
+        self.address = ("127.0.0.1", self._server.server_address[1])
+
+    def close(self) -> None:
+        self._server.shutdown()
+
+
+def _move(bench: Bench, backend: FakeDicomWeb, destination: Destination) -> Dataset | None:
+    """Move one instance of 8 MB. Return the final response, or None after 30 seconds."""
+    backend.instances = [
+        make_instance(StudyInstanceUID=STUDY, Rows=4000, Columns=2000, PixelData=bytes(8_000_000))
+    ]
+    bench.server._config.move_destinations["DEST"] = destination.address
+    client = AE(ae_title="TEST_SCU")
+    client.add_requested_context(MOVE["study"])
+    assoc = client.associate("127.0.0.1", bench.port)
+    responses: list[Dataset] = []
+
+    def run() -> None:
+        query = identifier("STUDY", StudyInstanceUID=STUDY)
+        responses.extend(s for s, _ in assoc.send_c_move(query, "DEST", MOVE["study"]))
+        assoc.release()
+
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    thread.join(30)
+    return None if thread.is_alive() else responses[-1]
+
+
+@pytest.mark.integration
+class TestDestination:
+    def test_destination_that_stops_reading_ends_the_move(
+        self,
+        limited: Bench,
+        backend: FakeDicomWeb,
+        wake: threading.Event,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        received: list[None] = []
+
+        def stop_reading() -> None:
+            received.append(None)
+            if len(received) > 3:
+                wake.wait()
+
+        destination = Destination(stop_reading, lambda: None)
+
+        final = _move(limited, backend, destination)
+
+        assert final is not None
+        assert final.Status == 0xA702
+        assert final.NumberOfFailedSuboperations == 1
+        assert _ends(limited, within=8 * LIMIT)
+        assert "DEST, because it took no data for 1 seconds" in gateway_log(caplog)
+        assert "SYNTH" not in gateway_log(caplog).upper()
+        wake.set()
+        destination.close()
+
+    def test_slow_destination_receives_the_instance(
+        self, limited: Bench, backend: FakeDicomWeb
+    ) -> None:
+        # The destination takes 16 KB at a time.
+        destination = Destination(lambda: time.sleep(0.01), lambda: None)
+        started = time.monotonic()
+
+        final = _move(limited, backend, destination)
+
+        assert time.monotonic() - started > 4 * LIMIT
+        assert final is not None
+        assert final.Status == 0x0000
+        assert destination.received == 1
+        destination.close()
+
+    def test_destination_that_never_answers_ends_the_move(
+        self, limited: Bench, backend: FakeDicomWeb, wake: threading.Event
+    ) -> None:
+        destination = Destination(lambda: None, lambda: wake.wait() and None)
+        started = time.monotonic()
+
+        final = _move(limited, backend, destination)
+
+        assert final is not None
+        assert final.Status == 0xA702
+        assert time.monotonic() - started < 8 * LIMIT
+        wake.set()
+        destination.close()

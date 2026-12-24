@@ -26,7 +26,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - C-STORE returns `0xA700` for a failure that can pass, such as a timeout, a 429 or a 503, so that a sender can try again. A 401 or 403 counts too, because an administrator can correct the access of the gateway
 - On `SIGTERM`, the gateway lets open transfers finish for up to 20 seconds before it stops. The new setting `DICOM_GATEWAY_SHUTDOWN_TIMEOUT` changes the limit
 - `DICOM_GATEWAY_MAX_PDU_SIZE` defaults to `65536`, not to unlimited
-- The gateway needs pynetdicom 3.0.0, pydicom 3.0.0 and python-json-logger 3.1.0 or later. It could not start with the older python-json-logger versions that 0.1.0 allowed
+- The gateway needs pynetdicom 3.0.0, pydicom 3.0.0 and python-json-logger 3.1.0 or later. It could not start with the older python-json-logger versions that 0.1.0 allowed. It does not accept pynetdicom 3.1 or later, because it uses internal parts that a new version can change
 - The release workflow runs the tests before it pushes an image, and CI also tests the oldest dependency versions
 - C-FIND and C-MOVE cover every match. Searches read pages of 200 results until Azure returns no more, so large queries take longer and return more. If results move because of a deletion during the search, it ends in failure and not in a partial result
 - A C-CANCEL during the search for instances now ends a C-MOVE
@@ -41,6 +41,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The gateway closes an association when a client or a move destination takes no data for 60 seconds. Such an association used to stay open without a limit
+- C-MOVE no longer gives up on a destination that needs longer than 30 seconds to take one instance. The wait for the answer starts when the destination has the instance
 - The gateway no longer aborts an association straight after an operation that takes longer than 60 seconds. The sender can use it again, and the gateway still aborts it after 60 seconds without a message in either direction
 - C-MOVE no longer loses the association to the destination when the gateway takes longer than 60 seconds to retrieve one instance. The rest of the move used to fail
 - C-FIND and C-MOVE fail when a search answer with status 200 does not hold a list, such as one from a proxy. It used to read as no matches, with success
