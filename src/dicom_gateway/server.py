@@ -21,7 +21,7 @@ from dicom_gateway.scp.association import handle_accepted, handle_rejected, hand
 from dicom_gateway.scp.echo import handle_echo
 from dicom_gateway.scp.find import handle_find
 from dicom_gateway.scp.move import handle_move
-from dicom_gateway.scp.stalled import limit_sends
+from dicom_gateway.scp.stalled import limit_transfers
 from dicom_gateway.scp.store import handle_store
 from dicom_gateway.transfer_syntaxes import STORE_SYNTAXES
 
@@ -82,7 +82,7 @@ class DicomGatewayServer:
         client = self._client
         move_dests = self._config.move_destinations
         return [
-            (evt.EVT_CONN_OPEN, limit_sends),
+            (evt.EVT_CONN_OPEN, limit_transfers),
             (evt.EVT_ACCEPTED, handle_accepted),
             (evt.EVT_REJECTED, handle_rejected),
             (evt.EVT_DIMSE_SENT, handle_sent),

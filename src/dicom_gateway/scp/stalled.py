@@ -1,9 +1,10 @@
-"""End an association whose peer stops reading, however long a slow peer takes.
+"""End an association whose peer stops part way, however long a slow peer takes.
 
-pynetdicom sends without a time limit, so a peer that keeps its connection open but
-reads nothing would hold an association for ever. A socket timeout would also limit
-each receive, and TCP_USER_TIMEOUT also ends some connections to a peer that reads
-in bursts. This module therefore measures what the peer has taken.
+pynetdicom sends and receives without a time limit, so a peer that keeps its connection
+open but stops reading, or stops part way through a message, would hold an association
+for ever. A socket timeout counts only the free space in the send buffer, and
+TCP_USER_TIMEOUT also ends some connections to a peer that reads in bursts. This module
+therefore measures what the peer has taken.
 """
 
 from __future__ import annotations
@@ -32,8 +33,8 @@ _DONT_WAIT = getattr(socket, "MSG_DONTWAIT", 0)
 _CHECK_SECS = 0.5
 
 
-def limit_sends(event: Event) -> None:
-    """Handle EVT_CONN_OPEN: limit each send by the network timeout of the gateway.
+def limit_transfers(event: Event) -> None:
+    """Handle EVT_CONN_OPEN: limit each send and receive by the network timeout of the gateway.
 
     pynetdicom has no setting for this, so put another socket in place of its own.
     """
@@ -46,17 +47,17 @@ def limit_sends(event: Event) -> None:
 
 
 def wait_for_slow_destination(event: Event) -> None:
-    """Handle EVT_CONN_OPEN: limit each send, and start the wait for an answer after it.
+    """Handle EVT_CONN_OPEN: limit each transfer, and start the wait for an answer after it.
 
     pynetdicom counts the DIMSE timeout from the moment that it queues an instance. A
     destination on a slow network could not take a large one in that time.
     """
-    limit_sends(event)
+    limit_transfers(event)
     event.assoc.dimse.msg_queue = _AnswerQueue(event.assoc)
 
 
 class _LimitedSocket(socket.socket):
-    """A blocking socket whose ``send`` fails if the peer takes nothing for some time."""
+    """A blocking socket whose transfers fail if the peer does nothing for some time."""
 
     def __init__(self, fileno: int, assoc: Association, limit: float | None) -> None:
         super().__init__(fileno=fileno)
@@ -76,6 +77,17 @@ class _LimitedSocket(socket.socket):
             return sent
         finally:
             self.is_sending = False
+
+    def recv(self, size: int, flags: int = 0) -> bytes:
+        """Receive part of a message.
+
+        pynetdicom calls this only when a message has begun to arrive, so an idle peer
+        does not reach the limit here. Each part counts as a sign of life.
+        """
+        if not select.select([self], [], [], self._limit)[0]:
+            self._give_up("it stopped part way through a message")
+        self._assoc.dul._idle_timer.restart()
+        return super().recv(size, flags)
 
     def _wait_until_writable(self) -> None:
         waiting = self.bytes_waiting()

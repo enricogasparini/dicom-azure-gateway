@@ -93,7 +93,7 @@ The gateway aborts an association when the peer sends nothing for 60 seconds. It
 
 During a move, this limit does not apply to the association with the destination, because the destination is waiting for the gateway. The DIMSE timeout limits the wait for each answer from the destination, and starts when the destination has taken the whole instance. So a large instance on a slow network can take longer than 30 seconds.
 
-The gateway closes an association when the peer takes no data for 60 seconds while the gateway sends. This applies to clients and to move destinations. A slow peer that still takes data keeps its association. The log gives the AE title of the peer.
+The gateway closes an association when the peer takes no data for 60 seconds while the gateway sends, or stops for 60 seconds part way through a message. This applies to clients and to move destinations. A slow peer that still takes or sends data keeps its association. The log gives the AE title of the peer.
 
 The gateway refuses an association above the limit of 10. The log gives the AE title of the sender and the limit.
 

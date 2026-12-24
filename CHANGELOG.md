@@ -41,7 +41,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- The gateway closes an association when a client or a move destination takes no data for 60 seconds. Such an association used to stay open without a limit
+- The gateway closes an association when a client or a move destination takes no data for 60 seconds, or stops for 60 seconds part way through a message. Such an association used to stay open without a limit
 - C-MOVE no longer gives up on a destination that needs longer than 30 seconds to take one instance. The wait for the answer starts when the destination has the instance
 - The gateway no longer aborts an association straight after an operation that takes longer than 60 seconds. The sender can use it again, and the gateway still aborts it after 60 seconds without a message in either direction
 - C-MOVE no longer loses the association to the destination when the gateway takes longer than 60 seconds to retrieve one instance. The rest of the move used to fail

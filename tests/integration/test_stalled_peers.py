@@ -13,6 +13,9 @@ import pytest
 from pydicom.dataset import Dataset
 from pydicom.uid import ExplicitVRLittleEndian
 from pynetdicom import AE, evt
+from pynetdicom.association import Association
+
+from dicom_gateway.scp.stalled import _LimitedSocket
 
 from .conftest import FIND, MOVE, Bench, gateway_log, identifier
 from .fake_dicomweb import SECONDARY_CAPTURE, FakeDicomWeb, make_instance
@@ -237,3 +240,73 @@ class TestDestination:
         assert time.monotonic() - started < 8 * LIMIT
         wake.set()
         destination.close()
+
+
+@pytest.mark.integration
+class TestUnfinishedMessages:
+    """A peer that stops sending part way through a message."""
+
+    def test_unfinished_association_request_ends(
+        self, limited: Bench, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        limited.server._ae.acse_timeout = LIMIT
+        with socket.create_connection(("127.0.0.1", limited.port)) as peer:
+            peer.sendall(b"\x01\x00\x00\x00\x01\x00")  # announces 256 bytes
+            time.sleep(LIMIT / 4)
+            assert _open(limited) == 1
+            assert _ends(limited, within=8 * LIMIT)
+        assert "it stopped part way through a message for 1 seconds" in gateway_log(caplog)
+
+    def test_unfinished_message_ends_the_association(
+        self, limited: Bench, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        assoc = limited.associate(FIND["study"])
+        assoc.dul.socket.socket.sendall(b"\x04\x00\x00\x00\x01\x00")
+        assert _ends(limited, within=8 * LIMIT)
+        assert "TEST_SCU, because it stopped part way" in gateway_log(caplog)
+
+    def test_slow_sender_stores_its_instance(self, limited: Bench, backend: FakeDicomWeb) -> None:
+        ds = make_instance()
+        assoc = limited.associate(ds.SOPClassUID)
+        transport = assoc.dul.socket
+
+        def send_slowly(data: bytes) -> None:
+            for start in range(0, len(data), 64):
+                transport.socket.sendall(data[start : start + 64])
+                time.sleep(LIMIT / 4)
+
+        transport.send = send_slowly
+        started = time.monotonic()
+        assert assoc.send_c_store(ds).Status == 0x0000
+        assert time.monotonic() - started > 2 * LIMIT
+        assert backend.instances[0].SOPInstanceUID == ds.SOPInstanceUID
+        del transport.send
+        assoc.release()
+
+
+def test_progress_counts_even_if_the_send_buffer_stays_full(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("dicom_gateway.scp.stalled._CHECK_SECS", 0.05)
+    with socket.socket() as server:
+        server.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+        server.bind(("127.0.0.1", 0))
+        server.listen()
+        ours = socket.create_connection(server.getsockname())
+        ours.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 131072)
+        peer, _ = server.accept()
+    data = bytes(range(256)) * 1600
+    received = bytearray()
+
+    def read() -> None:
+        # So slow that the send buffer has no room again before the limit.
+        while len(received) < len(data):
+            time.sleep(0.02)
+            received.extend(peer.recv(2048))
+
+    with _LimitedSocket(ours.detach(), Association(AE(), "requestor"), 0.5) as limited, peer:
+        thread = threading.Thread(target=read, daemon=True)
+        thread.start()
+        assert limited.send(data) == len(data)
+        thread.join(20)
+    assert bytes(received) == data
