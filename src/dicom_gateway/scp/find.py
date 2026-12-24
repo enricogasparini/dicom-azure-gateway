@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Iterable, Iterator
-from itertools import chain
 from typing import TYPE_CHECKING
 
 from pydicom.dataset import Dataset
@@ -14,6 +13,7 @@ from dicom_gateway.mapping.query import IdentifierError, find_filters, query_lev
 from dicom_gateway.mapping.response import qido_json_to_identifier
 from dicom_gateway.mapping.status import CANCEL, FAILURE, IDENTIFIER_REFUSED, PENDING
 from dicom_gateway.scp.errors import log_unexpected_error
+from dicom_gateway.scp.results import is_in_scope
 
 if TYPE_CHECKING:
     from pynetdicom.events import Event
@@ -42,15 +42,17 @@ def handle_find(event: Event, client: DICOMWebClient) -> Iterator[tuple[int, Dat
             extra={"operation": "C-FIND", "query_level": level},
         )
 
-        results = chain.from_iterable(_search(client, level, params) for params in filters)
+        for params in filters:
+            for result_json in _search(client, level, params):
+                if event.is_cancelled:
+                    yield (CANCEL, None)
+                    return
 
-        for result_json in results:
-            if event.is_cancelled:
-                yield (CANCEL, None)
-                return
-
-            response_ds = qido_json_to_identifier(result_json, identifier, level)
-            yield (PENDING, response_ds)
+                # Raises for the data of another patient, study, series or instance.
+                # An ID that differs only in case stays, because the client can see it.
+                is_in_scope(result_json, params)
+                response_ds = qido_json_to_identifier(result_json, identifier, level)
+                yield (PENDING, response_ds)
 
     except IdentifierError as exc:
         logger.warning("Refused a C-FIND: %s", exc, extra={"operation": "C-FIND"})

@@ -49,6 +49,8 @@ Version 0.1.0 logged every 409 as `STOW-RS completed`, whatever the reason. Sear
 | Status `0xA900`, with `Refused a C-FIND` in the log | Azure cannot apply a filter in the query. The log names the attribute and the reason, such as a wildcard |
 | Results that ignore a filter | Version 0.1.0, which leaves out a filter that it does not map |
 | Status `0xC000`, with `QIDO-RS failed: 400` in the log | Azure cannot search on one of the attributes sent |
+| Status `0xC000`, with `the response is not a list` in the log | Something other than the DICOM service may have answered. Check `DICOM_GATEWAY_DICOMWEB_BASE_URL` and any proxy |
+| Status `0xC000`, with `returned a result with another` in the log | The service did not apply the patient ID or a UID in the query. Check that `DICOM_GATEWAY_DICOMWEB_BASE_URL` names the Azure service |
 | `QIDO-RS failed: 403` in the log | The identity has no DICOM role |
 
 [DICOM behaviour](dicom-behaviour.md) lists the attributes, searches and limits behind each of these.

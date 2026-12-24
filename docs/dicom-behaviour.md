@@ -121,6 +121,14 @@ The gateway refuses a move with `0xA900`, before any search, in these cases:
 
 The gateway also compares each search result with the unique keys. If one differs only in case, the move leaves it out. If one differs in any other way, the move ends with `0xA701` and sends nothing.
 
+### Check of search results
+
+C-FIND compares each result with the patient ID and UIDs in the query. If one differs in more than case, the service did not apply the filter, and the query ends with `0xC000`. C-FIND still returns a result that differs only in case, because the client can see the ID.
+
+C-FIND does not check the other filters, such as names, dates and descriptions. Azure has its own matching rules for those, such as ignoring accents in names, and a second check could drop a correct result.
+
+A search answer with status 200 must hold a list. If it does not, C-FIND ends with `0xC000` and C-MOVE with `0xA701`, because the answer may come from a proxy and not from Azure. Azure answers 204 when nothing matches.
+
 ### Lists of UIDs
 
 C-FIND and C-MOVE accept a list of UIDs in the unique key of the level, such as two or more studies at `STUDY` level. The gateway runs one search for each UID. It refuses a list in a key above the level with `0xA900`, because DICOM allows only one value there.

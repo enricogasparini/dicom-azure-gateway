@@ -16,7 +16,7 @@ from pynetdicom.sop_class import (  # type: ignore[attr-defined]
     PatientRootQueryRetrieveInformationModelMove,
 )
 
-from dicom_gateway.dicomweb.errors import DICOMWebError, QidoError, WadoError
+from dicom_gateway.dicomweb.errors import DICOMWebError, WadoError
 from dicom_gateway.mapping.query import IdentifierError, move_filters
 from dicom_gateway.mapping.status import (
     CANCEL,
@@ -27,6 +27,7 @@ from dicom_gateway.mapping.status import (
 )
 from dicom_gateway.scp.association import uid_names
 from dicom_gateway.scp.errors import log_unexpected_error
+from dicom_gateway.scp.results import extract_uid, first_value, is_in_scope
 from dicom_gateway.transfer_syntaxes import CONVERTIBLE_SYNTAXES, EXACT_SYNTAXES
 
 if TYPE_CHECKING:
@@ -39,13 +40,6 @@ logger = logging.getLogger(__name__)
 # DICOM allows this many presentation contexts in one association.
 _MAX_CONTEXTS = 128
 
-# DICOM+JSON tags of the keys that limit a move.
-_KEY_TAGS = {
-    "PatientID": "00100020",
-    "StudyInstanceUID": "0020000D",
-    "SeriesInstanceUID": "0020000E",
-    "SOPInstanceUID": "00080018",
-}
 _SOP_CLASS_TAG = "00080016"
 
 
@@ -96,7 +90,7 @@ def handle_move(
             for instance in client.search_instances(
                 query_params={**filters, "includefield": "SOPClassUID"}
             ):
-                if _is_in_scope(instance, filters):
+                if is_in_scope(instance, filters):
                     instances.append(instance)
                 else:
                     left_out += 1
@@ -205,23 +199,6 @@ def _refused(status: int) -> Iterator[int | tuple[int, Dataset | None]]:
     yield (status, None)
 
 
-def _is_in_scope(instance: dict[str, Any], filters: dict[str, str]) -> bool:
-    """Return whether a search result has the keys that the client gave.
-
-    Azure ignores case, so it can also return a patient whose ID differs only in
-    that. DICOM does not, so such a result is not a match. Any other difference
-    means that the service did not apply the filter, and the move must not go on.
-    """
-    for keyword, tag in _KEY_TAGS.items():
-        if keyword in filters:
-            wanted, found = filters[keyword], _extract_uid(instance, tag).strip(" \0")
-            if found.casefold() != wanted.casefold():
-                raise QidoError(f"QIDO-RS returned an instance with another {keyword}")
-            if found != wanted:
-                return False
-    return True
-
-
 def _contexts_for(instances: list[dict[str, Any]]) -> list[Any]:
     """Return presentation contexts for the SOP classes of the instances.
 
@@ -232,7 +209,7 @@ def _contexts_for(instances: list[dict[str, Any]]) -> list[Any]:
     has a context for each encoding by itself, as far as the limit allows. An
     instance that the destination cannot take counts as failed.
     """
-    found = dict.fromkeys(_first_value(instance, _SOP_CLASS_TAG) for instance in instances)
+    found = dict.fromkeys(first_value(instance, _SOP_CLASS_TAG) for instance in instances)
     classes = [uid for uid in found if uid]
     if len(classes) < len(found) or not found:
         common = (str(cx.abstract_syntax) for cx in StoragePresentationContexts)
@@ -290,9 +267,9 @@ def _retrieve(client: DICOMWebClient, instance: dict[str, Any]) -> Dataset:
     A separate function, so that the encoded copy is gone from memory before
     pynetdicom encodes the dataset again.
     """
-    study_uid = _extract_uid(instance, "0020000D")
-    series_uid = _extract_uid(instance, "0020000E")
-    instance_uid = _extract_uid(instance, "00080018")
+    study_uid = extract_uid(instance, "0020000D")
+    series_uid = extract_uid(instance, "0020000E")
+    instance_uid = extract_uid(instance, "00080018")
     ds = dcmread(BytesIO(client.retrieve_instance(study_uid, series_uid, instance_uid)))
     _check_retrieved(ds, instance_uid)
     return ds
@@ -314,18 +291,3 @@ def _check_retrieved(ds: Dataset, instance_uid: str) -> None:
                 return  # attributes missing, so there is nothing to compare with
             if len(ds[keyword].value or b"") < expected:
                 raise WadoError("WADO-RS returned an instance with incomplete pixel data")
-
-
-def _first_value(result: dict[str, Any], tag_hex: str) -> str | None:
-    """Return the first value of an attribute in a DICOM+JSON object, if it has one."""
-    entry = result.get(tag_hex)
-    values = entry.get("Value") if isinstance(entry, dict) else None
-    return str(values[0]) if values else None
-
-
-def _extract_uid(result: dict[str, Any], tag_hex: str) -> str:
-    """Extract an identifier that must be there from a DICOM+JSON object."""
-    value = _first_value(result, tag_hex)
-    if value is None:
-        raise QidoError(f"A search result has no value for tag {tag_hex}")
-    return value

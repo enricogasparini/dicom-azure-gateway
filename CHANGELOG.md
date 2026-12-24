@@ -31,6 +31,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - C-FIND and C-MOVE cover every match. Searches read pages of 200 results until Azure returns no more, so large queries take longer and return more. If results move because of a deletion during the search, it ends in failure and not in a partial result
 - A C-CANCEL during the search for instances now ends a C-MOVE
 - **Breaking for custom clients:** `DICOMWebClient.store()` takes the instance as a sequence of buffers, and a second argument, `sop_instance_uid`. The `search_*` methods return iterators, not lists, and `study_uid` is optional in `search_series()`
+- C-FIND ends with `0xC000` if a result has another patient ID or UID than the query, which means that the service did not apply the filter. A result that differs only in case still comes back
 - C-MOVE returns `0xC000`, not `0xC511`, for an instance that it cannot decode, and logs its position
 
 ### Removed
@@ -39,6 +40,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- C-FIND and C-MOVE fail when a search answer with status 200 does not hold a list, such as one from a proxy. It used to read as no matches, with success
 - C-FIND responses declare their character set and use UTF-8, so names outside Latin-1 no longer arrive as question marks. A name keeps its `Ideographic` and `Phonetic` parts
 - C-FIND responses include `QueryRetrieveLevel`
 - C-FIND and C-MOVE filter on `PatientBirthDate`, `StudyDescription` and `ManufacturerModelName`
