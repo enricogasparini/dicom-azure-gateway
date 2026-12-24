@@ -9,32 +9,20 @@ from pydicom.sequence import Sequence as DicomSequence
 from pydicom.tag import Tag
 from pydicom.valuerep import PersonName
 
-# Tag hex string -> pydicom keyword lookup.
-_TAG_KEYWORD_MAP: dict[str, str] = {
-    "00080005": "SpecificCharacterSet",
-    "00080020": "StudyDate",
-    "00080030": "StudyTime",
-    "00080050": "AccessionNumber",
-    "00080060": "Modality",
-    "00080061": "ModalitiesInStudy",
-    "00080090": "ReferringPhysicianName",
-    "00081030": "StudyDescription",
-    "00100010": "PatientName",
-    "00100020": "PatientID",
-    "00100030": "PatientBirthDate",
-    "00100040": "PatientSex",
-    "0020000D": "StudyInstanceUID",
-    "0020000E": "SeriesInstanceUID",
-    "00200010": "StudyID",
-    "00200011": "SeriesNumber",
-    "00200013": "InstanceNumber",
-    "00080016": "SOPClassUID",
-    "00080018": "SOPInstanceUID",
-}
+# DICOM+JSON is Unicode, so UTF-8 can carry every value that Azure returns.
+_CHARACTER_SET = "ISO_IR 192"
+_CHARACTER_SET_TAG = 0x00080005
+_LEVEL_TAG = 0x00080052
+
+# Component groups of a person name, in the order that DICOM joins them with "=".
+_NAME_GROUPS = ("Alphabetic", "Ideographic", "Phonetic")
 
 
 def qido_json_to_dataset(result: dict[str, Any]) -> Dataset:
     """Convert a single QIDO-RS JSON object to a pydicom Dataset.
+
+    Leaves out SpecificCharacterSet, which describes the stored instance and not
+    the Unicode text of the JSON.
 
     Args:
         result: A DICOM+JSON object (tag hex keys with vr/Value fields).
@@ -43,78 +31,73 @@ def qido_json_to_dataset(result: dict[str, Any]) -> Dataset:
         A pydicom Dataset populated with the returned attributes.
     """
     ds = Dataset()
-
     for tag_hex, entry in result.items():
-        vr = entry.get("vr", "")
-        values = entry.get("Value", [])
-
-        keyword = _TAG_KEYWORD_MAP.get(tag_hex)
-        if keyword is None:
-            # Unknown tag — try to set by tag directly.
-            try:
-                tag = Tag(int(tag_hex[:4], 16), int(tag_hex[4:], 16))
-            except (ValueError, IndexError):
-                continue
-            if values:
-                ds.add_new(tag, vr, _extract_value(vr, values))
+        try:
+            tag = Tag(int(tag_hex[:4], 16), int(tag_hex[4:], 16))
+        except ValueError:
             continue
-
-        if not values:
-            setattr(ds, keyword, "")
-            continue
-
-        value = _extract_value(vr, values)
-        setattr(ds, keyword, value)
-
+        if tag != _CHARACTER_SET_TAG:
+            vr = entry.get("vr", "UN")
+            ds.add_new(tag, vr, _extract_value(vr, entry.get("Value", [])))
     return ds
 
 
-def qido_json_to_identifier(result: dict[str, Any], request_identifier: Dataset) -> Dataset:
+def qido_json_to_identifier(result: dict[str, Any], request: Dataset, level: str) -> Dataset:
     """Convert a QIDO-RS result to a C-FIND response identifier.
 
-    Only includes attributes that were requested in the C-FIND identifier
-    (i.e., present in the request_identifier).
+    Holds the attributes that the request asked for, empty if Azure did not
+    return them. DICOM PS3.4 section C.4.1.1.3.2 also requires the level and,
+    for text outside ASCII, the character set.
 
     Args:
         result: A DICOM+JSON object from QIDO-RS.
-        request_identifier: The original C-FIND request identifier.
+        request: The original C-FIND request identifier.
+        level: The query level of the request.
 
     Returns:
-        A pydicom Dataset containing only requested attributes.
+        A pydicom Dataset to send as the response identifier.
     """
     full_ds = qido_json_to_dataset(result)
     response_ds = Dataset()
 
-    for elem in request_identifier:
-        keyword = elem.keyword
-        if keyword == "QueryRetrieveLevel":
+    for elem in request:
+        if elem.tag.element == 0:  # a group length, which describes the request
             continue
-        if keyword in full_ds:
-            setattr(response_ds, keyword, getattr(full_ds, keyword))
+        if elem.tag in full_ds:
+            response_ds[elem.tag] = full_ds[elem.tag]
         else:
-            # Return empty value for requested-but-absent attributes.
-            setattr(response_ds, keyword, "")
+            response_ds.add_new(elem.tag, elem.VR, [] if elem.VR == "SQ" else None)
 
+    response_ds.add_new(_CHARACTER_SET_TAG, "CS", _CHARACTER_SET)
+    response_ds.add_new(_LEVEL_TAG, "CS", level)
     return response_ds
 
 
 def _extract_value(vr: str, values: list[Any]) -> Any:
     """Extract the appropriate Python value from a DICOM+JSON Value array."""
-    if not values:
-        return ""
-
-    if vr == "PN":
-        # PersonName is encoded as {"Alphabetic": "Name^Parts"}.
-        pn = values[0]
-        if isinstance(pn, dict):
-            return PersonName(pn.get("Alphabetic", ""))
-        return PersonName(str(pn))
-
     if vr == "SQ":
-        # Sequence: list of datasets.
-        return DicomSequence([qido_json_to_dataset(item) for item in values])
+        return DicomSequence([qido_json_to_dataset(item or {}) for item in values])
+    if not values:
+        return None
 
-    if len(values) == 1:
-        return values[0]
+    converted = [_person_name(v) if vr == "PN" else _checked(v) for v in values]
+    return converted[0] if len(converted) == 1 else converted
 
-    return values
+
+def _person_name(value: Any) -> PersonName:
+    """Join the component groups of a DICOM+JSON person name."""
+    if not isinstance(value, dict):
+        return PersonName(_checked(value) or "")
+    groups = [_checked(value.get(group)) or "" for group in _NAME_GROUPS]
+    return PersonName("=".join(groups).rstrip("="))
+
+
+def _checked(value: Any) -> Any:
+    """Return the value, or raise if UTF-8 cannot carry it.
+
+    pydicom would put "?" in place of such a character. JSON can hold one, as
+    half of a surrogate pair.
+    """
+    if isinstance(value, str):
+        value.encode("utf-8")
+    return value

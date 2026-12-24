@@ -24,7 +24,9 @@ class GatewayConfig:
     ae_title: str = "DICOM_GW"
     bind_address: str = "0.0.0.0"  # noqa: S104
     bind_port: int = 11112
-    max_pdu_size: int = 0
+    # Bounded, because a sender can put a whole instance in one PDU of unlimited
+    # size, and pynetdicom then holds several copies of it.
+    max_pdu_size: int = 65536
 
     # DICOMWeb backend
     dicomweb_base_url: str = ""
@@ -46,6 +48,9 @@ class GatewayConfig:
     http_timeout: float = 30.0
     http_max_retries: int = 3
 
+    # Seconds that a shutdown waits for open associations to end
+    shutdown_timeout: float = 20.0
+
     @classmethod
     def from_env(cls) -> GatewayConfig:
         """Load configuration from environment variables.
@@ -65,7 +70,7 @@ class GatewayConfig:
             ae_title=_get("AE_TITLE", "DICOM_GW"),
             bind_address=_get("BIND_ADDRESS", "0.0.0.0"),  # noqa: S104
             bind_port=int(_get("BIND_PORT", "11112")),
-            max_pdu_size=int(_get("MAX_PDU_SIZE", "0")),
+            max_pdu_size=int(_get("MAX_PDU_SIZE", "65536")),
             dicomweb_base_url=_get("DICOMWEB_BASE_URL"),
             dicomweb_api_version=_get("DICOMWEB_API_VERSION", "v2"),
             azure_token_audience=_get(
@@ -79,6 +84,7 @@ class GatewayConfig:
             health_port=int(_get("HEALTH_PORT", "8080")),
             http_timeout=float(_get("HTTP_TIMEOUT", "30.0")),
             http_max_retries=int(_get("HTTP_MAX_RETRIES", "3")),
+            shutdown_timeout=float(_get("SHUTDOWN_TIMEOUT", "20.0")),
         )
 
     def validate(self) -> None:

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import logging
+import os
 import signal
 import sys
 
@@ -26,8 +28,10 @@ def main() -> None:
     server = DicomGatewayServer(config)
 
     def _shutdown(signum: int, frame: object) -> None:
-        server.stop()
-        sys.exit(0)
+        # A second signal must not cut short the wait for open transfers.
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        raise SystemExit(0)
 
     signal.signal(signal.SIGINT, _shutdown)
     signal.signal(signal.SIGTERM, _shutdown)
@@ -38,7 +42,14 @@ def main() -> None:
 
         start_health_server(config.health_port, server)
 
-    server.start(block=True)
+    try:
+        server.start(block=True)
+    finally:
+        if not server.stop():
+            # A thread still waits for Azure and would hold up the exit. Its sender
+            # has seen the association abort, so nothing counts as stored.
+            logging.shutdown()
+            os._exit(1)
 
 
 if __name__ == "__main__":

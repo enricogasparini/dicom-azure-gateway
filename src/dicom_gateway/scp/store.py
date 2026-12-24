@@ -6,7 +6,8 @@ import logging
 from typing import TYPE_CHECKING
 
 from dicom_gateway.dicomweb.errors import DICOMWebError
-from dicom_gateway.mapping.status import FAILURE, SUCCESS
+from dicom_gateway.mapping.status import FAILURE, OUT_OF_RESOURCES, SUCCESS
+from dicom_gateway.scp.errors import log_unexpected_error
 
 if TYPE_CHECKING:
     from pynetdicom.events import Event
@@ -19,26 +20,23 @@ logger = logging.getLogger(__name__)
 def handle_store(event: Event, client: DICOMWebClient) -> int:
     """Handle EVT_C_STORE: forward the instance to DICOMWeb via STOW-RS.
 
-    Uses the raw encoded bytes from the event to avoid unnecessary
-    decode/re-encode overhead.
+    Sends the encoded dataset from the buffer that received it, because an
+    instance can be large and each copy needs that much memory again.
     """
     sop_instance_uid = getattr(event.request, "AffectedSOPInstanceUID", "unknown")
 
     try:
-        # Get the raw DICOM bytes — avoids decoding the dataset.
-        raw = event.request.DataSet.getvalue()  # type: ignore[union-attr]
-        if not raw:
-            logger.warning(
-                "Empty dataset received for %s",
-                sop_instance_uid,
-                extra={"operation": "C-STORE", "sop_instance_uid": sop_instance_uid},
-            )
-            return FAILURE
+        with event.request.DataSet.getbuffer() as dataset:  # type: ignore[union-attr]
+            if not dataset:
+                logger.warning(
+                    "Empty dataset received for %s",
+                    sop_instance_uid,
+                    extra={"operation": "C-STORE", "sop_instance_uid": sop_instance_uid},
+                )
+                return FAILURE
 
-        # Build a complete DICOM Part 10 bytestream with file meta.
-        dicom_bytes = _build_part10_bytes(event, raw)
-
-        response = client.store(dicom_bytes)
+            # The dataset follows a header, which makes a DICOM Part 10 file.
+            response = client.store((_part10_header(event), dataset), str(sop_instance_uid))
         logger.info(
             "STOW-RS completed for %s (HTTP %d)",
             sop_instance_uid,
@@ -49,26 +47,35 @@ def handle_store(event: Event, client: DICOMWebClient) -> int:
                 "stow_status": response.status_code,
             },
         )
+        if response.warning_reason is not None:
+            logger.warning(
+                "Azure stored %s with warning %d, so a search may not find it by every attribute",
+                sop_instance_uid,
+                response.warning_reason,
+                extra={"operation": "C-STORE", "sop_instance_uid": sop_instance_uid},
+            )
         return SUCCESS
 
-    except DICOMWebError:
+    except DICOMWebError as exc:
         logger.exception(
             "STOW-RS failed for %s",
             sop_instance_uid,
             extra={"operation": "C-STORE", "sop_instance_uid": sop_instance_uid},
         )
-        return FAILURE
-    except Exception:
-        logger.exception(
-            "Unexpected error storing %s",
-            sop_instance_uid,
-            extra={"operation": "C-STORE", "sop_instance_uid": sop_instance_uid},
+        # Many senders try again after 0xA700, but treat 0xC000 as final.
+        return OUT_OF_RESOURCES if exc.temporary else FAILURE
+    except Exception as exc:
+        log_unexpected_error(
+            logger,
+            f"Unexpected error storing {sop_instance_uid}",
+            exc,
+            {"operation": "C-STORE", "sop_instance_uid": sop_instance_uid},
         )
         return FAILURE
 
 
-def _build_part10_bytes(event: Event, dataset_bytes: bytes) -> bytes:
-    """Build DICOM Part 10 file bytes from event metadata and raw dataset."""
+def _part10_header(event: Event) -> bytes:
+    """Build the part of a DICOM Part 10 file that comes before the dataset."""
     from io import BytesIO
 
     from pydicom.dataset import FileMetaDataset
@@ -84,5 +91,4 @@ def _build_part10_bytes(event: Event, dataset_bytes: bytes) -> bytes:
     # 128-byte preamble + DICM prefix.
     buffer.write(b"\x00" * 128 + b"DICM")
     write_file_meta_info(buffer, file_meta)  # type: ignore[arg-type]
-    buffer.write(dataset_bytes)
     return buffer.getvalue()

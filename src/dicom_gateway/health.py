@@ -5,8 +5,8 @@ from __future__ import annotations
 import json
 import logging
 import threading
-from http.server import BaseHTTPRequestHandler, HTTPServer
-from typing import TYPE_CHECKING
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from dicom_gateway.server import DicomGatewayServer
@@ -18,6 +18,9 @@ _server_ref: DicomGatewayServer | None = None
 
 class _HealthHandler(BaseHTTPRequestHandler):
     """Handles /healthz and /readyz HTTP requests."""
+
+    # Seconds to wait for a client that has connected but sends nothing.
+    timeout = 5
 
     def do_GET(self) -> None:
         if self.path == "/healthz":
@@ -41,6 +44,14 @@ class _HealthHandler(BaseHTTPRequestHandler):
         pass
 
 
+class _HealthServer(ThreadingHTTPServer):
+    """Answers each connection in its own thread, so that no client can hold up a probe."""
+
+    def handle_error(self, request: Any, client_address: Any) -> None:
+        # A probe can close its connection early. The default prints a traceback.
+        logger.debug("A health check client disconnected early")
+
+
 def start_health_server(port: int, server: DicomGatewayServer) -> None:
     """Start the health check HTTP server in a daemon thread.
 
@@ -51,7 +62,7 @@ def start_health_server(port: int, server: DicomGatewayServer) -> None:
     global _server_ref
     _server_ref = server
 
-    httpd = HTTPServer(("0.0.0.0", port), _HealthHandler)  # noqa: S104
+    httpd = _HealthServer(("0.0.0.0", port), _HealthHandler)  # noqa: S104
     thread = threading.Thread(target=httpd.serve_forever, daemon=True)
     thread.start()
     logger.info("Health endpoint listening on port %d", port)

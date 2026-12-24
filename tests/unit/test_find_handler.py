@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from typing import Any
 from unittest.mock import MagicMock, PropertyMock
 
+import pytest
 from pydicom.dataset import Dataset
 
 from dicom_gateway.dicomweb.errors import QidoError
@@ -63,12 +65,73 @@ class TestHandleFind:
         assert len(results) == 1
         assert results[0][0] == CANCEL
 
+    def test_cancelled_part_way_stops_reading_results(
+        self,
+        mock_dicomweb_client: MagicMock,
+        sample_qido_response: list[dict[str, Any]],
+    ) -> None:
+        fetched = 0
+
+        def pages() -> Iterator[dict[str, Any]]:
+            nonlocal fetched
+            while True:
+                fetched += 1
+                yield sample_qido_response[0]
+
+        mock_dicomweb_client.search_studies.return_value = pages()
+        event = _make_find_event()
+        type(event).is_cancelled = PropertyMock(side_effect=[False, False, True])
+
+        statuses = [status for status, _ in handle_find(event, mock_dicomweb_client)]
+
+        assert statuses == [PENDING, PENDING, CANCEL]
+        assert fetched == 3
+
+    def test_error_on_later_page_ends_in_failure(
+        self,
+        mock_dicomweb_client: MagicMock,
+        sample_qido_response: list[dict[str, Any]],
+    ) -> None:
+        def pages() -> Iterator[dict[str, Any]]:
+            yield sample_qido_response[0]
+            raise QidoError("fail")
+
+        mock_dicomweb_client.search_studies.return_value = pages()
+        results = list(handle_find(_make_find_event(), mock_dicomweb_client))
+        assert [status for status, _ in results] == [PENDING, FAILURE]
+
     def test_qido_error(self, mock_dicomweb_client: MagicMock) -> None:
         mock_dicomweb_client.search_studies.side_effect = QidoError("fail")
         results = list(handle_find(_make_find_event(), mock_dicomweb_client))
 
         assert len(results) == 1
         assert results[0][0] == FAILURE
+
+    @pytest.mark.parametrize("matches_before", [0, 1])
+    def test_unexpected_error_does_not_log_identifiers(
+        self,
+        mock_dicomweb_client: MagicMock,
+        sample_qido_response: list[dict[str, Any]],
+        caplog: pytest.LogCaptureFixture,
+        matches_before: int,
+    ) -> None:
+        identifiers = ("SYNTH-42", "1.2.826.0.1.99999.1")
+
+        def pages() -> Iterator[dict[str, Any]]:
+            yield from sample_qido_response[:matches_before]
+            try:
+                raise ValueError(f"cause {identifiers}")
+            except ValueError as exc:
+                raise RuntimeError(f"cannot use {identifiers}") from exc
+
+        mock_dicomweb_client.search_studies.return_value = pages()
+        results = list(handle_find(_make_find_event(), mock_dicomweb_client))
+
+        assert [status for status, _ in results] == [PENDING] * matches_before + [FAILURE]
+        assert "Unexpected error in C-FIND: RuntimeError" in caplog.text
+        assert "in pages" in caplog.text  # where it happened
+        for value in identifiers:
+            assert value not in caplog.text
 
     def test_series_level(self, mock_dicomweb_client: MagicMock) -> None:
         event = _make_find_event(level="SERIES")

@@ -1,126 +1,129 @@
+---
+type: explanation
+audience: Developers and architects who need to understand the design before they change the gateway or adopt it
+---
+
 # Architecture
 
-The gateway is structured as three distinct layers with clear separation of concerns.
+The gateway separates its work into three layers, so that developers can change and test network handling, translation and Azure access independently.
 
-## Overview
-
-```
-DIMSE SCU (PACS / Modality)
-        |
-        v
-+---------------------------+
-|     DIMSE SCP Layer       |  src/dicom_gateway/scp/
-|  (C-ECHO/STORE/FIND/MOVE)|
-+---------------------------+
-|     Mapping Layer         |  src/dicom_gateway/mapping/
-|                           |
-+---------------------------+
-|     DICOMWeb Client       |  src/dicom_gateway/dicomweb/
-|  (STOW/QIDO/WADO-RS)     |
-+---------------------------+
-        |
-        v
-Azure Health Data Services DICOM (DICOMWeb v2)
-```
+![A PACS or modality calls the DIMSE SCP layer, which uses the mapping layer and the DICOMWeb client to reach the Azure DICOM service, and sends C-STORE sub-operations to a move destination](assets/gateway-layers.png)
 
 ## Layers
 
-### 1. DIMSE SCP Layer (`src/dicom_gateway/scp/`)
+### DIMSE SCP layer
 
-The SCP layer uses [pynetdicom](https://pydicom.github.io/pynetdicom/) to receive DICOM network operations. Each DIMSE service has its own handler module:
+The SCP layer in `src/dicom_gateway/scp/` uses [pynetdicom](https://pydicom.github.io/pynetdicom/) to receive DICOM network operations. Each DIMSE service has its own handler module:
 
-| Module | Event | Handler Pattern |
+| Module | Event | Handler pattern |
 |---|---|---|
-| `echo.py` | `EVT_C_ECHO` | Returns int status |
-| `store.py` | `EVT_C_STORE` | Returns int status |
+| `echo.py` | `EVT_C_ECHO` | Returns an integer status |
+| `store.py` | `EVT_C_STORE` | Returns an integer status |
 | `find.py` | `EVT_C_FIND` | Generator yielding (status, dataset) tuples |
-| `move.py` | `EVT_C_MOVE` | Generator yielding destination, count, then (status, dataset) tuples |
+| `move.py` | `EVT_C_MOVE` | Generator yielding the destination, the count, then (status, dataset) tuples |
+| `errors.py` | None, shared by the handlers | Logs an unexpected error by type and location, without its text |
 
-Each handler receives the pynetdicom event and a DICOMWeb client instance (injected at registration time via pynetdicom's 3-tuple handler binding).
+Each handler receives the pynetdicom event and a DICOMWeb client instance. The server injects the client when it registers the handler, through the 3-tuple handler binding in pynetdicom.
 
-**Threading model:** pynetdicom runs each association in its own thread. The handlers and the DICOMWeb client must be thread-safe.
+pynetdicom runs each association in its own thread. The handlers and the DICOMWeb client must be thread-safe.
 
-### 2. Mapping Layer (`src/dicom_gateway/mapping/`)
+### Mapping layer
 
-Pure functions with no side effects, making them trivially testable:
+The mapping layer in `src/dicom_gateway/mapping/` holds pure functions with no side effects, which makes them easy to test:
 
-- **`query.py`** -- Maps DICOM C-FIND identifier attributes to QIDO-RS query parameters. Determines the query level (STUDY, SERIES, IMAGE) and extracts searchable attributes.
+| Module | Purpose |
+|---|---|
+| `query.py` | Finds the query level and maps C-FIND and C-MOVE keys to QIDO-RS filters. Raises `IdentifierError` for a key that Azure cannot filter on |
+| `response.py` | Converts QIDO-RS responses back into pydicom `Dataset` objects. The responses are DICOM+JSON, keyed by hexadecimal tags such as `"00100010"` |
+| `status.py` | Defines the DICOM status codes, and functions that map HTTP status codes to them |
 
-- **`response.py`** -- Converts QIDO-RS JSON responses (DICOM+JSON format with tag hex keys like `"00100010"`) back into pydicom `Dataset` objects for C-FIND response identifiers. Only returns attributes that were requested in the original query.
+The handlers use the status constants but do not call the mapping functions in `status.py`. [Status codes](dicom-behaviour.md#status-codes) lists what each handler returns.
 
-- **`status.py`** -- Maps HTTP status codes to DICOM status codes. For example, HTTP 200 maps to DICOM Success (0x0000), HTTP 409 Conflict is treated as success for STOW-RS (instance already exists), and HTTP 503 maps to Out of Resources (0xA700).
+### DICOMWeb client layer
 
-### 3. DICOMWeb Client Layer (`src/dicom_gateway/dicomweb/`)
+The client layer in `src/dicom_gateway/dicomweb/` makes the HTTP calls:
 
-- **`client.py`** -- Defines the `DICOMWebClient` Protocol (structural typing). The gateway depends on this interface, not a concrete implementation. This allows easy mocking in tests and potential future backends.
+| Module | Purpose |
+|---|---|
+| `client.py` | Defines the `DICOMWebClient` Protocol, which uses structural typing |
+| `azure_client.py` | Makes the STOW-RS, QIDO-RS and WADO-RS calls to the Azure DICOMWeb v2 API, using the thread-safe `httpx.Client` |
+| `auth.py` | Wraps `DefaultAzureCredential` in a thread-safe token provider |
+| `errors.py` | Defines the base exception `DICOMWebError` and the exceptions derived from it, `AuthenticationError`, `StowError`, `QidoError` and `WadoError` |
 
-- **`azure_client.py`** -- The Azure Health Data Services implementation using `httpx.Client` (thread-safe). Implements STOW-RS, QIDO-RS, and WADO-RS against the Azure DICOMWeb v2 API.
+The gateway depends on the Protocol, not on a concrete client. Tests can mock it easily, and another backend could replace Azure in future.
 
-- **`auth.py`** -- Thread-safe token provider wrapping `DefaultAzureCredential`. Caches the access token and refreshes it when within 5 minutes of expiry. Uses a double-checked locking pattern to avoid redundant token refreshes under concurrent load.
+The token provider caches the access token and refreshes it when it is within 5 minutes of expiry. If Azure answers 401, the client does not try again, because the credential and the managed identity service would return the same token. Double-checked locking avoids redundant refreshes under concurrent load.
 
-- **`errors.py`** -- Exception hierarchy: `DICOMWebError` (base), `AuthenticationError`, `StowError`, `QidoError`, `WadoError`.
+## Supporting modules
 
-## Supporting Modules
+| Module | Purpose |
+|---|---|
+| `server.py` | Sets up the Application Entity (AE), with its presentation contexts and handlers, and manages the server lifecycle |
+| `config.py` | Loads environment variables into an immutable frozen dataclass, and checks the required field in `validate()` |
+| `logging.py` | Configures JSON logs for aggregation, or plain text for local development. Keeps patient data out of library messages |
+| `health.py` | Serves the liveness and readiness endpoints over HTTP on a separate port |
+| `__main__.py` | Entry point for `python -m dicom_gateway`. Loads the configuration and starts the health endpoint, if enabled, before the server. On `SIGINT` or `SIGTERM`, lets open associations finish within a [limit](configuration.md#shutdown) |
 
-- **`server.py`** -- Orchestrates the Application Entity (AE) setup, presentation context registration, handler wiring, and server lifecycle.
-
-- **`config.py`** -- Immutable frozen dataclass loaded from environment variables. Includes a `validate()` method for required field checks.
-
-- **`logging.py`** -- Configures structured logging with JSON (for log aggregation) or plain text (for local development) formatters.
-
-- **`health.py`** -- Lightweight HTTP server on a separate port exposing `/healthz` (liveness) and `/readyz` (readiness, checks if the SCP server is running) endpoints.
-
-- **`__main__.py`** -- Entry point for `python -m dicom_gateway`. Handles configuration loading, signal-based graceful shutdown, and optionally starts the health endpoint.
-
-## DIMSE Operation Details
+## DIMSE operations
 
 ### C-ECHO
 
-The simplest operation. The handler pings the DICOMWeb endpoint to verify backend connectivity. Returns DICOM Success if the endpoint is reachable, Failure otherwise. This gives DIMSE clients a meaningful verification rather than just confirming the gateway process is alive.
+The C-ECHO handler searches Azure for one study, which tells the DIMSE client more than that the gateway process is alive. It returns Success if Azure answers with any status below 500, and Failure otherwise. A 401 or 403 still counts as reachable.
 
 ### C-STORE
 
-1. Receives raw DICOM bytes from the association (avoids decode/re-encode overhead)
-2. Builds a DICOM Part 10 bytestream (128-byte preamble + DICM prefix + file meta + dataset)
-3. POSTs to the STOW-RS endpoint with `Content-Type: application/dicom`
-4. HTTP 409 Conflict (instance already exists) is treated as success
+The C-STORE handler forwards the bytes it receives, which avoids the cost of decoding and encoding them again:
+
+1. It takes a view of the dataset bytes in the buffer that received them, because a copy of a large instance would double the memory it needs.
+2. It builds the start of a DICOM Part 10 file, which is a 128-byte preamble, the DICM prefix and the file meta information.
+3. It sends both parts in one POST to the STOW-RS endpoint with `Content-Type: application/dicom`.
+4. It checks the response body, because the HTTP status alone does not show what Azure stored.
+
+Azure can answer 409 for several reasons. Only failure reason 45070 proves that it already holds an instance with the same UIDs, so the handler reports success for that reason alone. If the body names a different instance, the store fails.
+
+For a 200 or 202, the body must name the instance in `ReferencedSOPSequence`, the list of stored instances. Without that, the answer could come from a proxy or another service, and the sender could delete images that nobody holds. Azure answers 202 for an instance that it stored with a warning, but still names it as stored, so that store succeeds.
+
+A failure that can pass, such as a timeout, a 503 or missing access to Azure, returns `0xA700`. Many senders try again after that status but treat `0xC000` as final.
 
 ### C-FIND
 
-1. Determines the query level from `QueryRetrieveLevel` (STUDY, SERIES, or IMAGE)
-2. Extracts searchable DICOM attributes and maps them to QIDO-RS query parameters
-3. Executes the appropriate QIDO-RS search (scoped by study/series UID where applicable)
-4. Converts each DICOM+JSON result back to a pydicom Dataset
-5. Yields only the attributes that were requested in the original identifier
-6. Supports cancellation via `event.is_cancelled`
+The C-FIND handler turns one query into a QIDO-RS search, which it reads page by page:
+
+1. It reads the query level from `QueryRetrieveLevel`.
+2. It maps the attributes with a value to QIDO-RS filters. If Azure cannot apply one, it refuses the query.
+3. It runs the search for that level, once for each UID in a list.
+4. It converts each DICOM+JSON result into a pydicom `Dataset`.
+5. It returns the attributes that the original identifier asked for, with the query level and the character set.
+6. It checks for cancellation through `event.is_cancelled` before each result.
+
+The client in `azure_client.py` asks for 200 results at a time, the most that Azure allows, and stops when no new results remain. It fetches a page only when the handler needs it, so a cancelled query sends no more searches.
+
+Azure returns the newest match first, so an arrival moves the other results down and a deletion moves them up. Each page starts at the last result of the page before, which lets the client tell the two apart:
+
+- If a page includes a result that the client has seen, nothing is missing. The client drops the repeat and continues.
+- If it includes none, a deletion may have moved a match past the point already read. The client raises an error, so that a partial result never looks complete.
 
 ### C-MOVE
 
-The most complex operation, involving multiple sub-operations:
+C-MOVE is the most complex operation, because each instance needs its own sub-operation:
 
-1. Looks up the move destination AE title in the configured destinations registry
-2. Yields the destination address and port to pynetdicom
-3. Discovers matching instances via QIDO-RS
-4. For each instance:
-   - Retrieves the DICOM bytes via WADO-RS
-   - Decodes into a pydicom Dataset
-   - Yields to pynetdicom, which opens a sub-association to C-STORE the instance to the destination
-5. Supports cancellation between instances
+1. The handler looks up the destination AE title in the configured registry.
+2. It checks that the keys limit the move, and refuses it if they do not.
+3. It finds the matching instances through QIDO-RS, reading every page and checking for cancellation after each result. It leaves out, counts and logs any whose identifiers differ from the request in case.
+4. It passes the address, port, SOP classes and instance count to pynetdicom, which opens an association to the destination for those classes.
+5. It retrieves each instance through WADO-RS and decodes it into a pydicom `Dataset`. It checks the instance UID and the length of uncompressed pixel data.
+6. It passes each dataset to pynetdicom, which sends it to the destination by C-STORE. It logs any answer other than success.
+7. It checks for cancellation again before each instance.
 
-## Presentation Contexts
+The [status codes](dicom-behaviour.md#status-codes) tell a failed search from a refused move. pynetdicom reports success for a count of 0 without reading a status, so the handler first gives it a placeholder count of 1.
 
-The AE is configured with:
-
-- **Supported contexts (SCP role):** Verification, all storage SOP classes (`AllStoragePresentationContexts`), Patient Root and Study Root Q/R Find and Move
-- **Requested contexts (SCU role):** Storage SOP classes (`StoragePresentationContexts`, limited to 128 per the DICOM association negotiation maximum). These are needed for C-MOVE sub-operations where the gateway acts as a C-STORE SCU to forward instances to the destination.
-
-## Technology Choices
+## Technology choices
 
 | Choice | Rationale |
 |---|---|
-| `httpx` over `requests` | Thread-safe client, built-in retry via transport, modern API |
-| `src/` package layout | PyPA recommended, prevents import path issues |
-| Frozen dataclass config | No dependencies, immutable after creation, simple to test |
-| `hatchling` build backend | Modern, handles src/ layout natively |
-| Python Protocol for client | Duck typing, easy to mock, no inheritance needed |
-| Python >= 3.11 | Modern typing syntax (`str \| None`), `tomllib` in stdlib |
+| `httpx` over `requests` | Thread-safe client, built-in retry through its transport, modern API |
+| `src/` package layout | PyPA recommends it, and it prevents import path issues |
+| Frozen dataclass configuration | No dependencies, immutable after creation, simple to test |
+| `hatchling` build backend | Modern, and handles the `src/` layout natively |
+| Python Protocol for the client | Duck typing, easy to mock, no inheritance needed |
+| Python 3.11 or later | Modern typing syntax (`str \| None`), and `tomllib` in the standard library |

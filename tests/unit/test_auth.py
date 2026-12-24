@@ -6,6 +6,7 @@ import time
 from unittest.mock import MagicMock, patch
 
 import pytest
+from azure.core.credentials import AccessToken
 
 from dicom_gateway.dicomweb.auth import AzureTokenProvider
 from dicom_gateway.dicomweb.errors import AuthenticationError
@@ -41,6 +42,22 @@ class TestAzureTokenProvider:
         assert token1 == token2
         # Should only call get_token once — second call uses cache.
         mock_cred_cls.return_value.get_token.assert_called_once()
+
+    @patch("dicom_gateway.dicomweb.auth.DefaultAzureCredential")
+    def test_refreshes_a_token_close_to_expiry(self, mock_cred_cls: MagicMock) -> None:
+        now = 1_000_000.0
+        credential = mock_cred_cls.return_value
+        credential.get_token.side_effect = lambda _: AccessToken(f"token-{now}", int(now) + 3600)
+        provider = AzureTokenProvider("https://dicom.healthcareapis.azure.com")
+
+        # Only the wall clock moves, as when a virtual machine resumes.
+        with patch("dicom_gateway.dicomweb.auth.time.time", side_effect=lambda: now):
+            first = provider.get_token()
+            now += 3600 - 301
+            assert provider.get_token() == first
+            now += 2
+            assert provider.get_token() != first
+        assert credential.get_token.call_count == 2
 
     @patch("dicom_gateway.dicomweb.auth.DefaultAzureCredential")
     def test_authentication_error(self, mock_cred_cls: MagicMock) -> None:

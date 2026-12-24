@@ -1,89 +1,193 @@
-"""Map DICOM C-FIND identifier attributes to QIDO-RS query parameters."""
+"""Turn C-FIND and C-MOVE identifiers into QIDO-RS filters.
+
+A key that the gateway cannot apply raises ``IdentifierError``. Leaving it out
+would widen a search without telling the client, and could send a move the
+images of other patients.
+"""
 
 from __future__ import annotations
 
+import re
+from collections.abc import Iterable
+
+from pydicom.charset import python_encoding
+from pydicom.dataelem import DataElement
 from pydicom.dataset import Dataset
 
-# DICOM keywords that are searchable via QIDO-RS on Azure Health Data Services.
-# Maps pydicom keyword -> QIDO-RS query parameter name.
-_STUDY_LEVEL_KEYWORDS: dict[str, str] = {
-    "StudyDate": "StudyDate",
-    "StudyTime": "StudyTime",
-    "AccessionNumber": "AccessionNumber",
-    "ModalitiesInStudy": "ModalitiesInStudy",
-    "ReferringPhysicianName": "ReferringPhysicianName",
-    "PatientName": "PatientName",
-    "PatientID": "PatientID",
-    "StudyInstanceUID": "StudyInstanceUID",
-    "StudyID": "StudyID",
+# Attributes that Azure documents as searchable for all studies, all series and
+# all instances.
+_STUDY_FILTERS = frozenset(
+    {
+        "StudyInstanceUID",
+        "PatientName",
+        "PatientID",
+        "PatientBirthDate",
+        "AccessionNumber",
+        "ReferringPhysicianName",
+        "StudyDate",
+        "StudyDescription",
+        "ModalitiesInStudy",
+    }
+)
+_SERIES_FILTERS = _STUDY_FILTERS | {
+    "SeriesInstanceUID",
+    "Modality",
+    "PerformedProcedureStepStartDate",
+    "ManufacturerModelName",
+}
+_INSTANCE_FILTERS = _SERIES_FILTERS | {"SOPInstanceUID"}
+
+# A PATIENT query searches instances, as an IMAGE query does.
+_FILTERS_BY_LEVEL = {
+    "PATIENT": _INSTANCE_FILTERS,
+    "STUDY": _STUDY_FILTERS,
+    "SERIES": _SERIES_FILTERS,
+    "IMAGE": _INSTANCE_FILTERS,
 }
 
-_SERIES_LEVEL_KEYWORDS: dict[str, str] = {
-    "Modality": "Modality",
-    "SeriesInstanceUID": "SeriesInstanceUID",
-    "SeriesNumber": "SeriesNumber",
-    "PerformedProcedureStepStartDate": "PerformedProcedureStepStartDate",
+# The unique key of each level, from the highest level down.
+_UNIQUE_KEYS = {
+    "PATIENT": "PatientID",
+    "STUDY": "StudyInstanceUID",
+    "SERIES": "SeriesInstanceUID",
+    "IMAGE": "SOPInstanceUID",
 }
+_UID_KEYS = ("StudyInstanceUID", "SeriesInstanceUID", "SOPInstanceUID")
 
-_INSTANCE_LEVEL_KEYWORDS: dict[str, str] = {
-    "SOPClassUID": "SOPClassUID",
-    "SOPInstanceUID": "SOPInstanceUID",
-    "InstanceNumber": "InstanceNumber",
-}
+# Azure matches a range on these dates only.
+_RANGE_KEYS = frozenset({"StudyDate", "PatientBirthDate"})
+_DATE_OR_RANGE = re.compile(r"\d{8}(-(\d{8})?)?|-\d{8}")
+_DATE = re.compile(r"\d{8}")
 
-_ALL_KEYWORDS: dict[str, str] = {
-    **_STUDY_LEVEL_KEYWORDS,
-    **_SERIES_LEVEL_KEYWORDS,
-    **_INSTANCE_LEVEL_KEYWORDS,
-}
+# The UIDs that Azure accepts. The first character rules out "." and "..".
+_UID = re.compile(r"[0-9A-Za-z][0-9A-Za-z.\-]{0,63}")
+
+# These describe the request and do not select anything.
+_NOT_KEYS = frozenset({"QueryRetrieveLevel", "SpecificCharacterSet"})
+
+# The default character set, which is ASCII. pydicom reads it as Latin-1 instead.
+_ASCII_ONLY = frozenset({"", "ISO_IR 6", "ISO 2022 IR 6"})
 
 
-def determine_query_level(identifier: Dataset) -> str:
-    """Determine the query retrieve level from a C-FIND identifier.
+class IdentifierError(Exception):
+    """The gateway cannot apply a request identifier as it stands.
 
-    Returns one of ``STUDY``, ``SERIES``, or ``IMAGE``.
+    The message names the attribute and the rule, never the value.
     """
-    level = getattr(identifier, "QueryRetrieveLevel", "STUDY")
-    if isinstance(level, str):
-        return level.strip().upper()
-    return "STUDY"
 
 
-def identifier_to_qido_params(identifier: Dataset) -> dict[str, str]:
-    """Convert a C-FIND identifier dataset to QIDO-RS query parameters.
+def is_valid_uid(uid: str) -> bool:
+    """Return whether a UID is safe in a URL path and valid for the DICOM service."""
+    return _UID.fullmatch(uid) is not None
 
-    Only elements with non-empty values that are known QIDO searchable
-    attributes are included.
 
-    Args:
-        identifier: The C-FIND request identifier dataset.
+def query_level(identifier: Dataset, default: str | None = None) -> str:
+    """Return the level of a request: ``PATIENT``, ``STUDY``, ``SERIES`` or ``IMAGE``."""
+    level = str(identifier.get("QueryRetrieveLevel") or default or "").strip().upper()
+    if level not in _UNIQUE_KEYS:
+        raise IdentifierError("QueryRetrieveLevel is missing or unknown")
+    return level
 
-    Returns:
-        Dictionary of QIDO-RS query parameters.
+
+def find_filters(identifier: Dataset, level: str) -> list[dict[str, str]]:
+    """Return the QIDO-RS filters of a C-FIND, one set for each search to run.
+
+    Azure matches a list of UIDs for studies only, so a list becomes one search
+    for each UID.
     """
-    params: dict[str, str] = {}
-    for keyword, qido_param in _ALL_KEYWORDS.items():
-        if keyword in identifier:
-            value = identifier[keyword].value
-            if value is not None and str(value).strip():
-                params[qido_param] = str(value)
-    return params
+    return _split_by_uid(_read_filters(identifier, level), level)
 
 
-def qido_params_for_level(
-    identifier: Dataset,
-) -> tuple[str, dict[str, str], str | None, str | None]:
-    """Determine query level, parameters, and scope UIDs for a C-FIND identifier.
+def move_filters(identifier: Dataset, *, patient_root: bool) -> tuple[str, list[dict[str, str]]]:
+    """Return the level of a C-MOVE and its QIDO-RS filters, one set for each search.
 
-    Returns:
-        Tuple of (level, query_params, study_uid, series_uid).
-        study_uid and series_uid are extracted and removed from params
-        when the query is scoped to a specific study or series.
+    DICOM PS3.4 section C.4.2 requires the unique key of the level and of every
+    level above it. The Study Root model has no PATIENT level.
     """
-    level = determine_query_level(identifier)
-    params = identifier_to_qido_params(identifier)
+    level = query_level(identifier)
+    levels = list(_UNIQUE_KEYS)
+    if not patient_root:
+        levels.remove("PATIENT")
+        if level == "PATIENT":
+            raise IdentifierError("the Study Root model has no PATIENT level")
+    depth = levels.index(level) + 1
 
-    study_uid = params.pop("StudyInstanceUID", None)
-    series_uid = params.pop("SeriesInstanceUID", None)
+    filters = _read_filters(identifier, level)
+    for above in levels[:depth]:
+        key = _UNIQUE_KEYS[above]
+        if key not in filters:
+            raise IdentifierError(f"{key} is missing or empty at {level} level")
+    for below in levels[depth:]:
+        key = _UNIQUE_KEYS[below]
+        if key in filters:
+            raise IdentifierError(f"{key} is below the {level} level of the move")
+    return level, _split_by_uid(filters, level)
 
-    return level, params, study_uid, series_uid
+
+def _split_by_uid(filters: dict[str, list[str]], level: str) -> list[dict[str, str]]:
+    """Give each UID in a list its own set of filters."""
+    single = {key: values[0] for key, values in filters.items()}
+    key = _UNIQUE_KEYS[level]
+    return [{**single, key: value} for value in filters[key]] if key in filters else [single]
+
+
+def _read_filters(identifier: Dataset, level: str) -> dict[str, list[str]]:
+    """Return every key that has a value. Raise if Azure cannot match one of them."""
+    declared = identifier.get("SpecificCharacterSet") or []
+    declared = [declared] if isinstance(declared, str) else list(declared)
+    readable = not _ASCII_ONLY.issuperset(declared) and all(
+        name in python_encoding for name in declared
+    )
+
+    filters: dict[str, list[str]] = {}
+    for elem in identifier:
+        if elem.keyword in _NOT_KEYS or elem.tag.element == 0 or elem.tag.is_private_creator:
+            continue
+        if _matches_everything(elem):
+            continue
+        if elem.keyword not in _FILTERS_BY_LEVEL[level]:
+            name = elem.keyword or str(elem.tag)
+            raise IdentifierError(f"Azure cannot filter on {name} at {level} level")
+        if elem.keyword in _UID_KEYS:
+            filters[elem.keyword] = _uids(elem, level)
+        else:
+            filters[elem.keyword] = [_text(elem, readable)]
+    return filters
+
+
+def _matches_everything(elem: DataElement) -> bool:
+    """Return whether a key asks for an attribute without filtering on it."""
+    if elem.VR == "SQ":
+        return all(_matches_everything(nested) for item in elem.value for nested in item)
+    if elem.is_empty:
+        return True
+    ignored = " \0" if elem.VR == "UI" else " \0*"
+    return not str(elem.value).strip(ignored)
+
+
+def _uids(elem: DataElement, level: str) -> list[str]:
+    """Return the UIDs of a key, without repeats. Only the level's own key can be a list."""
+    values: Iterable[str] = [elem.value] if isinstance(elem.value, str) else elem.value
+    uids = list(dict.fromkeys(str(value) for value in values))
+    if not all(is_valid_uid(uid) for uid in uids):
+        raise IdentifierError(f"{elem.keyword} is not a valid UID")
+    if len(uids) > 1 and elem.keyword != _UNIQUE_KEYS[level]:
+        raise IdentifierError(f"{elem.keyword} cannot be a list at {level} level")
+    return uids
+
+
+def _text(elem: DataElement, readable: bool) -> str:
+    """Return the value of a key that is not a UID, if Azure can match it."""
+    keyword = elem.keyword
+    if elem.VM > 1:
+        raise IdentifierError(f"{keyword} has several values")
+    value = str(elem.value).strip(" \0")
+    if "*" in value or "?" in value:
+        raise IdentifierError(f"{keyword} has a wildcard, which Azure cannot match")
+    if "\ufffd" in value or not value.isprintable() or not (value.isascii() or readable):
+        raise IdentifierError(f"{keyword} does not fit the character set that the request declares")
+    if elem.VR == "DA":
+        pattern = _DATE_OR_RANGE if keyword in _RANGE_KEYS else _DATE
+        if not pattern.fullmatch(value):
+            raise IdentifierError(f"{keyword} is not a date or range that Azure can match")
+    return value

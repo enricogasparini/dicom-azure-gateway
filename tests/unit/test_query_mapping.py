@@ -1,135 +1,101 @@
-"""Tests for DIMSE C-FIND to QIDO-RS query parameter mapping."""
+"""Tests for the mapping of DIMSE identifiers to QIDO-RS filters."""
 
 from __future__ import annotations
 
+import pytest
 from pydicom.dataset import Dataset
 
 from dicom_gateway.mapping.query import (
-    determine_query_level,
-    identifier_to_qido_params,
-    qido_params_for_level,
+    IdentifierError,
+    find_filters,
+    is_valid_uid,
+    move_filters,
+    query_level,
 )
 
 
-class TestDetermineQueryLevel:
-    def test_study_level(self) -> None:
-        ds = Dataset()
-        ds.QueryRetrieveLevel = "STUDY"
-        assert determine_query_level(ds) == "STUDY"
-
-    def test_series_level(self) -> None:
-        ds = Dataset()
-        ds.QueryRetrieveLevel = "SERIES"
-        assert determine_query_level(ds) == "SERIES"
-
-    def test_image_level(self) -> None:
-        ds = Dataset()
-        ds.QueryRetrieveLevel = "IMAGE"
-        assert determine_query_level(ds) == "IMAGE"
-
-    def test_default_when_missing(self) -> None:
-        ds = Dataset()
-        assert determine_query_level(ds) == "STUDY"
-
-    def test_strips_whitespace(self) -> None:
-        ds = Dataset()
-        ds.QueryRetrieveLevel = "  series  "
-        assert determine_query_level(ds) == "SERIES"
-
-    def test_case_insensitive(self) -> None:
-        ds = Dataset()
-        ds.QueryRetrieveLevel = "study"
-        assert determine_query_level(ds) == "STUDY"
+def _identifier(**keys: object) -> Dataset:
+    ds = Dataset()
+    for keyword, value in keys.items():
+        setattr(ds, keyword, value)
+    return ds
 
 
-class TestIdentifierToQidoParams:
-    def test_patient_id(self) -> None:
-        ds = Dataset()
-        ds.PatientID = "TEST-001"
-        result = identifier_to_qido_params(ds)
-        assert result == {"PatientID": "TEST-001"}
+class TestQueryLevel:
+    @pytest.mark.parametrize(
+        ("value", "level"),
+        [("STUDY", "STUDY"), ("SERIES", "SERIES"), ("IMAGE", "IMAGE"), ("  series  ", "SERIES")],
+    )
+    def test_known_level(self, value: str, level: str) -> None:
+        assert query_level(_identifier(QueryRetrieveLevel=value)) == level
 
-    def test_multiple_params(self) -> None:
-        ds = Dataset()
-        ds.PatientID = "TEST-001"
-        ds.StudyDate = "20260101"
-        ds.Modality = "CT"
-        result = identifier_to_qido_params(ds)
-        assert result == {
-            "PatientID": "TEST-001",
-            "StudyDate": "20260101",
-            "Modality": "CT",
-        }
+    def test_default_applies_only_when_missing(self) -> None:
+        assert query_level(Dataset(), default="STUDY") == "STUDY"
+        with pytest.raises(IdentifierError):
+            query_level(_identifier(QueryRetrieveLevel="OTHER"), default="STUDY")
 
-    def test_empty_values_excluded(self) -> None:
-        ds = Dataset()
-        ds.PatientID = ""
-        ds.StudyDate = "20260101"
-        result = identifier_to_qido_params(ds)
-        assert result == {"StudyDate": "20260101"}
-
-    def test_none_values_excluded(self) -> None:
-        ds = Dataset()
-        ds.PatientID = None
-        result = identifier_to_qido_params(ds)
-        assert result == {}
-
-    def test_unknown_keyword_ignored(self) -> None:
-        ds = Dataset()
-        ds.PatientID = "TEST-001"
-        ds.StudyDescription = "Brain CT"  # not in searchable keywords
-        result = identifier_to_qido_params(ds)
-        assert result == {"PatientID": "TEST-001"}
-
-    def test_empty_dataset(self) -> None:
-        ds = Dataset()
-        assert identifier_to_qido_params(ds) == {}
-
-    def test_series_level_params(self) -> None:
-        ds = Dataset()
-        ds.SeriesInstanceUID = "1.2.3.4"
-        ds.SeriesNumber = "3"
-        result = identifier_to_qido_params(ds)
-        assert result == {
-            "SeriesInstanceUID": "1.2.3.4",
-            "SeriesNumber": "3",
-        }
-
-    def test_instance_level_params(self) -> None:
-        ds = Dataset()
-        ds.SOPInstanceUID = "1.2.3.4.5"
-        ds.InstanceNumber = "1"
-        result = identifier_to_qido_params(ds)
-        assert result == {
-            "SOPInstanceUID": "1.2.3.4.5",
-            "InstanceNumber": "1",
-        }
+    def test_missing_without_default(self) -> None:
+        with pytest.raises(IdentifierError, match="QueryRetrieveLevel"):
+            query_level(Dataset())
 
 
-class TestQidoParamsForLevel:
-    def test_study_level(self) -> None:
-        ds = Dataset()
-        ds.QueryRetrieveLevel = "STUDY"
-        ds.PatientID = "TEST-001"
-        ds.StudyInstanceUID = "1.2.3"
+class TestIsValidUid:
+    @pytest.mark.parametrize("uid", ["1.2.3", "1", "1.2.0123", "a-b.1", "1" * 64])
+    def test_valid(self, uid: str) -> None:
+        assert is_valid_uid(uid)
 
-        level, params, study_uid, series_uid = qido_params_for_level(ds)
+    @pytest.mark.parametrize(
+        "uid", ["", ".", "..", "../1", "1/2", "1.2,3", "1.*", "1?", "1 2", "1%2F", "1\n", "1" * 65]
+    )
+    def test_invalid(self, uid: str) -> None:
+        assert not is_valid_uid(uid)
 
-        assert level == "STUDY"
-        assert params == {"PatientID": "TEST-001"}
-        assert study_uid == "1.2.3"
-        assert series_uid is None
 
-    def test_series_level(self) -> None:
-        ds = Dataset()
-        ds.QueryRetrieveLevel = "SERIES"
-        ds.StudyInstanceUID = "1.2.3"
-        ds.SeriesInstanceUID = "4.5.6"
-        ds.Modality = "CT"
+class TestFindFilters:
+    def test_values_become_filters(self) -> None:
+        query = _identifier(PatientID="TEST-001 ", StudyDate="20260101", Modality="CT")
+        assert find_filters(query, "SERIES") == [
+            {"PatientID": "TEST-001", "StudyDate": "20260101", "Modality": "CT"}
+        ]
 
-        level, params, study_uid, series_uid = qido_params_for_level(ds)
+    def test_empty_values_are_not_filters(self) -> None:
+        query = _identifier(PatientID="", PatientName=None, AccessionNumber="*")
+        assert find_filters(query, "STUDY") == [{}]
 
-        assert level == "SERIES"
-        assert params == {"Modality": "CT"}
-        assert study_uid == "1.2.3"
-        assert series_uid == "4.5.6"
+    @pytest.mark.parametrize("date", ["20260101", "20260101-", "-20260101", "20260101-20260102"])
+    def test_date_ranges(self, date: str) -> None:
+        assert find_filters(_identifier(StudyDate=date), "STUDY") == [{"StudyDate": date}]
+
+    def test_uid_list_becomes_one_search_each(self) -> None:
+        query = _identifier(PatientID="A", StudyInstanceUID=["1.2", "1.3", "1.2"])
+        assert find_filters(query, "STUDY") == [
+            {"PatientID": "A", "StudyInstanceUID": "1.2"},
+            {"PatientID": "A", "StudyInstanceUID": "1.3"},
+        ]
+
+    def test_error_names_the_attribute_but_not_the_value(self) -> None:
+        with pytest.raises(IdentifierError, match="PatientSex") as error:
+            find_filters(_identifier(PatientSex="SECRET"), "STUDY")
+        assert "SECRET" not in str(error.value)
+
+    def test_private_attribute_with_a_value_is_refused(self) -> None:
+        query = Dataset()
+        query.private_block(0x0009, "ACME", create=True).add_new(1, "LO", "x")
+        with pytest.raises(IdentifierError, match=r"0009,1001"):
+            find_filters(query, "STUDY")
+
+
+class TestMoveFilters:
+    def test_unique_keys_of_each_level(self) -> None:
+        query = _identifier(
+            QueryRetrieveLevel="SERIES", StudyInstanceUID="1.2", SeriesInstanceUID="1.2.3"
+        )
+        assert move_filters(query, patient_root=False) == (
+            "SERIES",
+            [{"StudyInstanceUID": "1.2", "SeriesInstanceUID": "1.2.3"}],
+        )
+
+    def test_patient_root_needs_the_patient_id(self) -> None:
+        query = _identifier(QueryRetrieveLevel="STUDY", StudyInstanceUID="1.2")
+        with pytest.raises(IdentifierError, match="PatientID"):
+            move_filters(query, patient_root=True)
