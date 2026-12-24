@@ -21,6 +21,7 @@ The SCP layer in `src/dicom_gateway/scp/` uses [pynetdicom](https://pydicom.gith
 | `store.py` | `EVT_C_STORE` | Returns an integer status |
 | `find.py` | `EVT_C_FIND` | Generator yielding (status, dataset) tuples |
 | `move.py` | `EVT_C_MOVE` | Generator yielding the destination, the count, then (status, dataset) tuples |
+| `association.py` | `EVT_ACCEPTED` | Logs the storage contexts that the gateway refused |
 | `errors.py` | None, shared by the handlers | Logs an unexpected error by type and location, without its text |
 
 Each handler receives the pynetdicom event and a DICOMWeb client instance. The server injects the client when it registers the handler, through the 3-tuple handler binding in pynetdicom.
