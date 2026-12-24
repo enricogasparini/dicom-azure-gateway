@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any
 from pydicom import dcmread
 from pydicom.dataset import Dataset
 from pydicom.pixels.utils import get_expected_length
+from pydicom.uid import UID
 from pynetdicom import StoragePresentationContexts, build_context, evt
 from pynetdicom.sop_class import (  # type: ignore[attr-defined]
     PatientRootQueryRetrieveInformationModelMove,
@@ -25,6 +26,7 @@ from dicom_gateway.mapping.status import (
     PENDING,
 )
 from dicom_gateway.scp.errors import log_unexpected_error
+from dicom_gateway.transfer_syntaxes import CONVERTIBLE_SYNTAXES, EXACT_SYNTAXES
 
 if TYPE_CHECKING:
     from pynetdicom.events import Event
@@ -224,6 +226,10 @@ def _contexts_for(instances: list[dict[str, Any]]) -> list[Any]:
 
     Fills the rest of the list with common storage classes only if Azure did not
     give the class of every instance.
+
+    A search does not say how Azure holds an instance. Each class therefore also
+    has a context for each encoding by itself, as far as the limit allows. An
+    instance that the destination cannot take counts as failed.
     """
     classes = dict.fromkeys(_first_value(instance, _SOP_CLASS_TAG) for instance in instances)
     if None in classes or not classes:
@@ -237,7 +243,11 @@ def _contexts_for(instances: list[dict[str, Any]]) -> list[Any]:
             _MAX_CONTEXTS,
             extra={"operation": "C-MOVE"},
         )
-    return [build_context(uid) for uid in list(classes)[:_MAX_CONTEXTS] if uid]
+    offers: list[tuple[str | None, list[str | UID]]] = [
+        (uid, list(CONVERTIBLE_SYNTAXES)) for uid in classes
+    ]
+    offers += [(uid, [syntax]) for syntax in EXACT_SYNTAXES for uid in classes]
+    return [build_context(uid, syntaxes) for uid, syntaxes in offers[:_MAX_CONTEXTS] if uid]
 
 
 def _log_store_response(event: Event) -> None:

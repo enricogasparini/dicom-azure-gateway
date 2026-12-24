@@ -21,6 +21,7 @@ from dicom_gateway.scp.echo import handle_echo
 from dicom_gateway.scp.find import handle_find
 from dicom_gateway.scp.move import handle_move
 from dicom_gateway.scp.store import handle_store
+from dicom_gateway.transfer_syntaxes import STORE_SYNTAXES
 
 if TYPE_CHECKING:
     from pynetdicom.transport import ThreadedAssociationServer
@@ -57,7 +58,7 @@ class DicomGatewayServer:
 
         # C-STORE — all standard storage SOP classes.
         for cx in AllStoragePresentationContexts:
-            ae.add_supported_context(cx.abstract_syntax)  # type: ignore[arg-type]
+            ae.add_supported_context(cx.abstract_syntax, list(STORE_SYNTAXES))  # type: ignore[arg-type]
 
         # C-FIND — Patient Root and Study Root query models.
         ae.add_supported_context(PatientRootQueryRetrieveInformationModelFind)

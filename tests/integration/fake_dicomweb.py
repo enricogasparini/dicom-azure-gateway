@@ -12,7 +12,7 @@ from urllib.parse import parse_qsl, urlsplit
 
 from pydicom import dcmread, dcmwrite
 from pydicom.dataset import Dataset, FileMetaDataset
-from pydicom.uid import ExplicitVRLittleEndian, generate_uid
+from pydicom.uid import UID, ExplicitVRLittleEndian, generate_uid
 
 SECONDARY_CAPTURE = "1.2.840.10008.5.1.4.1.1.7"
 
@@ -36,7 +36,7 @@ LEVEL_UID = {
 }
 
 
-def make_instance(**attributes: Any) -> Dataset:
+def make_instance(syntax: str = ExplicitVRLittleEndian, **attributes: Any) -> Dataset:
     """Return a small image. Keyword arguments set or replace attributes."""
     ds = Dataset()
     ds.SOPClassUID = SECONDARY_CAPTURE
@@ -56,7 +56,7 @@ def make_instance(**attributes: Any) -> Dataset:
     for keyword, value in attributes.items():
         setattr(ds, keyword, value)
     ds.file_meta = FileMetaDataset()
-    ds.file_meta.TransferSyntaxUID = ExplicitVRLittleEndian
+    ds.file_meta.TransferSyntaxUID = UID(syntax)
     ds.file_meta.MediaStorageSOPClassUID = ds.SOPClassUID
     ds.file_meta.MediaStorageSOPInstanceUID = ds.SOPInstanceUID
     return ds
@@ -76,6 +76,7 @@ class FakeDicomWeb:
         self.requests: list[tuple[str, str, dict[str, str]]] = []
         self.tokens: list[str] = []
         self.bodies: list[bytes] = []
+        self._files: dict[str, bytes] = {}  # stored files, by SOP instance UID
         # Return a (status, body) to replace the normal answer, or None to keep it.
         self.override: Callable[[str, str], tuple[int, bytes] | None] = lambda method, path: None
         fake = self
@@ -126,15 +127,19 @@ class FakeDicomWeb:
     def _store(self, received: bytes) -> tuple[int, bytes]:
         self.bodies.append(received)
         ds = dcmread(io.BytesIO(received))
+        item: dict[str, Any] = {"00081155": {"vr": "UI", "Value": [ds.SOPInstanceUID]}}
+        if ds.file_meta.TransferSyntaxUID.is_implicit_VR:
+            item["00081197"] = {"vr": "US", "Value": [272]}
+            return 409, json.dumps({"00081198": {"vr": "SQ", "Value": [item]}}).encode()
         self.instances.insert(0, ds)
-        item = {"00081155": {"vr": "UI", "Value": [ds.SOPInstanceUID]}}
+        self._files[ds.SOPInstanceUID] = received
         return 200, json.dumps({"00081199": {"vr": "SQ", "Value": [item]}}).encode()
 
     def _get(self, parts: list[str], params: dict[str, str]) -> tuple[int, bytes]:
         if len(parts) == 6:
             for ds in self.instances:
                 if [ds.StudyInstanceUID, ds.SeriesInstanceUID, ds.SOPInstanceUID] == parts[1::2]:
-                    return 200, to_bytes(ds)
+                    return 200, self._files.get(ds.SOPInstanceUID) or to_bytes(ds)
             return 404, b""
 
         tags = RETURNED[parts[-1]]
