@@ -89,6 +89,12 @@ The log names each syntax that the gateway did not offer, with its classes. A co
 
 No environment variable changes these values.
 
+The gateway aborts an association when the peer sends nothing for 60 seconds. It counts from the last data that the peer sent or the last message that the gateway sent, whichever is later. So the peer can still use the association after a move or search that takes longer than 60 seconds.
+
+During a move, this limit does not apply to the association with the destination, because the destination is waiting for the gateway. The DIMSE timeout still limits the wait for each answer from the destination.
+
+The gateway refuses an association above the limit of 10. The log gives the AE title of the sender and the limit.
+
 ## Query levels
 
 | `QueryRetrieveLevel` | Search that C-FIND runs |
@@ -120,6 +126,14 @@ The gateway refuses a move with `0xA900`, before any search, in these cases:
 - Any other key has a value that Azure cannot filter on.
 
 The gateway also compares each search result with the unique keys. If one differs only in case, the move leaves it out. If one differs in any other way, the move ends with `0xA701` and sends nothing.
+
+### Check of search results
+
+C-FIND compares each result with the patient ID and UIDs in the query. If one differs in more than case, the service did not apply the filter, and the query ends with `0xC000`. C-FIND still returns a result that differs only in case, because the client can see the ID.
+
+C-FIND does not check the other filters, such as names, dates and descriptions. Azure has its own matching rules for those, such as ignoring accents in names, and a second check could drop a correct result.
+
+A search answer with status 200 must hold a list. If it does not, C-FIND ends with `0xC000` and C-MOVE with `0xA701`, because the answer may come from a proxy and not from Azure. Azure answers 204 when nothing matches.
 
 ### Lists of UIDs
 

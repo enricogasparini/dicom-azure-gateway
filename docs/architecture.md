@@ -22,6 +22,9 @@ The SCP layer in `src/dicom_gateway/scp/` uses [pynetdicom](https://pydicom.gith
 | `find.py` | `EVT_C_FIND` | Generator yielding (status, dataset) tuples |
 | `move.py` | `EVT_C_MOVE` | Generator yielding the destination, the count, then (status, dataset) tuples |
 | `association.py` | `EVT_ACCEPTED` | Logs the storage contexts that the gateway refused |
+| `association.py` | `EVT_REJECTED` | Logs an association that the gateway refused at the limit |
+| `association.py` | `EVT_DIMSE_SENT` | Restarts the pynetdicom idle timer, so that a long operation does not count as silence from the peer |
+| `results.py` | None, shared by `find.py` and `move.py` | Compares each search result with the patient ID and UIDs of the request |
 | `errors.py` | None, shared by the handlers | Logs an unexpected error by type and location, without its text |
 
 Each handler receives the pynetdicom event and a DICOMWeb client instance. The server injects the client when it registers the handler, through the 3-tuple handler binding in pynetdicom.
@@ -94,9 +97,10 @@ The C-FIND handler turns one query into a QIDO-RS search, which it reads page by
 1. It reads the query level from `QueryRetrieveLevel`.
 2. It maps the attributes with a value to QIDO-RS filters. If Azure cannot apply one, it refuses the query.
 3. It runs the search for that level, once for each UID in a list.
-4. It converts each DICOM+JSON result into a pydicom `Dataset`.
-5. It returns the attributes that the original identifier asked for, with the query level and the character set.
-6. It checks for cancellation through `event.is_cancelled` before each result.
+4. It compares the patient ID and UIDs of each result with the query, and ends the query if they differ in more than case.
+5. It converts each DICOM+JSON result into a pydicom `Dataset`.
+6. It returns the attributes that the original identifier asked for, with the query level and the character set.
+7. It checks for cancellation through `event.is_cancelled` before each result.
 
 The client in `azure_client.py` asks for 200 results at a time, the most that Azure allows, and stops when no new results remain. It fetches a page only when the handler needs it, so a cancelled query sends no more searches.
 

@@ -226,7 +226,7 @@ class AzureDICOMWebClient:
             resp.raise_for_status()
             if resp.status_code == 204:
                 return []
-            return resp.json()  # type: ignore[no-any-return]
+            return _results(resp)
         # "from None": the httpx error text holds the URL, and so the query values.
         except httpx.HTTPStatusError as exc:
             raise QidoError(
@@ -262,6 +262,21 @@ def _describe(exc: httpx.HTTPError) -> str:
     if isinstance(exc, httpx.NetworkError | httpx.TimeoutException):
         return f"{name}: {exc}"  # text from the socket layer, which never sees the URL
     return name
+
+
+def _results(resp: httpx.Response) -> list[dict[str, Any]]:
+    """Return the results in a QIDO-RS response, or raise if it does not hold a list.
+
+    Azure answers 204 for no matches. Anything else without a list came from
+    another service, such as a proxy, and does not say that nothing matches.
+    """
+    try:
+        body = resp.json()
+    except ValueError:
+        body = None
+    if not isinstance(body, list):
+        raise QidoError(f"QIDO-RS failed: {resp.status_code} (the response is not a list)")
+    return body
 
 
 def _result_key(result: dict[str, Any]) -> tuple[str, ...]:

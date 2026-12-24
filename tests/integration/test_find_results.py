@@ -293,3 +293,54 @@ class TestFilters:
         )
         backend.override = lambda method, path: (200, body)
         assert bench.find(identifier("STUDY", PatientID="")) == (0xC000, [])
+
+
+@pytest.mark.integration
+class TestUntrustworthyAnswers:
+    @pytest.mark.parametrize("body", [b"{}", b"null", b"0", b'""', b"false"])
+    def test_answer_that_is_not_a_list_never_reads_as_no_matches(
+        self, bench: Bench, backend: FakeDicomWeb, body: bytes
+    ) -> None:
+        backend.override = lambda method, path: (200, body)
+        assert bench.find(identifier("STUDY", PatientID="SYNTH-1")) == (0xC000, [])
+        assert bench.move(identifier("STUDY", StudyInstanceUID=STUDY)).Status == 0xA701
+
+    @pytest.mark.parametrize(
+        ("level", "wanted", "returned"),
+        [
+            ("STUDY", {"PatientID": "SYNTH-1"}, {"PatientID": "SYNTH-2"}),
+            ("STUDY", {"StudyInstanceUID": STUDY}, {}),
+            ("SERIES", {"SeriesInstanceUID": SERIES}, {}),
+            ("IMAGE", {"SOPInstanceUID": f"{SERIES}.1"}, {}),
+            # The ID differs only in case, but the study is another one.
+            ("STUDY", {"PatientID": "synth-1", "StudyInstanceUID": STUDY}, {}),
+        ],
+    )
+    def test_result_for_other_identifiers_ends_the_query(
+        self,
+        bench: Bench,
+        backend: FakeDicomWeb,
+        caplog: pytest.LogCaptureFixture,
+        level: str,
+        wanted: dict[str, str],
+        returned: dict[str, str],
+    ) -> None:
+        # A service that ignores the filters returns everything.
+        backend.instances = [make_instance(**returned)]
+        answer = backend._get
+        backend._get = lambda parts, params: answer(  # type: ignore[method-assign]
+            parts, {k: v for k, v in params.items() if k in ("limit", "offset")}
+        )
+
+        assert bench.find(identifier(level, **wanted)) == (0xC000, [])
+
+        assert "another" in caplog.text
+        assert "synth" not in gateway_log(caplog).lower()
+
+    def test_id_that_differs_only_in_case_is_still_returned(
+        self, bench: Bench, backend: FakeDicomWeb
+    ) -> None:
+        backend.instances = [make_instance(PatientID="SYNTH-1"), make_instance(PatientID="synth-1")]
+        status, found = bench.find(identifier("STUDY", PatientID="SYNTH-1"))
+        assert status == 0x0000
+        assert sorted(ds.PatientID for ds in found) == ["SYNTH-1", "synth-1"]

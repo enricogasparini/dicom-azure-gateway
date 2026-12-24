@@ -230,6 +230,15 @@ class TestSearchStudies:
         assert list(client.search_studies()) == []
 
     @respx.mock
+    @pytest.mark.parametrize("body", ["{}", "null", "0", '""', "false", '{"a": 1}', "", "<html>"])
+    def test_search_answer_that_is_not_a_list_is_an_error(
+        self, client: AzureDICOMWebClient, body: str
+    ) -> None:
+        respx.get(f"{API_BASE}/studies").mock(return_value=httpx.Response(200, text=body))
+        with pytest.raises(QidoError, match=r"200 .*is not a list"):
+            list(client.search_studies())
+
+    @respx.mock
     def test_search_studies_error(self, client: AzureDICOMWebClient) -> None:
         respx.get(f"{API_BASE}/studies").mock(return_value=httpx.Response(400, json={}))
         with pytest.raises(QidoError):
