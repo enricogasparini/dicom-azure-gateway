@@ -18,7 +18,7 @@ class TestGatewayConfig:
         assert config.ae_title == "DICOM_GW"
         assert config.bind_address == "0.0.0.0"
         assert config.bind_port == 11112
-        assert config.max_pdu_size == 0
+        assert config.max_pdu_size == 65536
         assert config.dicomweb_base_url == ""
         assert config.dicomweb_api_version == "v2"
         assert config.log_level == "INFO"
@@ -27,6 +27,7 @@ class TestGatewayConfig:
         assert config.health_port == 8080
         assert config.http_timeout == 30.0
         assert config.http_max_retries == 3
+        assert config.shutdown_timeout == 20.0
         assert config.move_destinations == {}
 
     def test_frozen(self) -> None:
@@ -49,6 +50,7 @@ class TestGatewayConfig:
             "DICOM_GATEWAY_HEALTH_PORT": "9090",
             "DICOM_GATEWAY_HTTP_TIMEOUT": "60.0",
             "DICOM_GATEWAY_HTTP_MAX_RETRIES": "5",
+            "DICOM_GATEWAY_SHUTDOWN_TIMEOUT": "7.5",
         }
         with patch.dict(os.environ, env, clear=False):
             config = GatewayConfig.from_env()
@@ -66,6 +68,7 @@ class TestGatewayConfig:
         assert config.health_port == 9090
         assert config.http_timeout == 60.0
         assert config.http_max_retries == 5
+        assert config.shutdown_timeout == 7.5
 
     def test_from_env_uses_defaults(self) -> None:
         with patch.dict(os.environ, {}, clear=True):

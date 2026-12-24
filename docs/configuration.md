@@ -1,58 +1,75 @@
-# Configuration Guide
+---
+type: reference
+audience: Operators and developers looking up a gateway setting, log format or health endpoint
+---
 
-All gateway configuration is via environment variables. No configuration files are required beyond the optional C-MOVE destinations JSON.
+# Configuration reference
 
-## Environment Variables
+Environment variables hold all the gateway configuration. The only configuration file is the optional JSON file of C-MOVE destinations.
 
-### Gateway Settings
+## Gateway settings
 
-All gateway-specific variables use the `DICOM_GATEWAY_` prefix.
+Every variable that belongs to the gateway starts with `DICOM_GATEWAY_`.
 
 | Variable | Default | Description |
 |---|---|---|
-| `DICOM_GATEWAY_AE_TITLE` | `DICOM_GW` | The DIMSE Application Entity title. This is the name that DIMSE clients use to address the gateway. |
-| `DICOM_GATEWAY_BIND_ADDRESS` | `0.0.0.0` | Network interface to bind the SCP listener. Use `0.0.0.0` for all interfaces or `127.0.0.1` for localhost only. |
-| `DICOM_GATEWAY_BIND_PORT` | `11112` | TCP port for the DIMSE SCP listener. The traditional DICOM port is 104 (requires root), 11112 is the common unprivileged alternative. |
-| `DICOM_GATEWAY_MAX_PDU_SIZE` | `0` | Maximum Protocol Data Unit size in bytes. `0` means unlimited, which is recommended for performance. |
-| `DICOM_GATEWAY_DICOMWEB_BASE_URL` | *(required)* | The Azure DICOM service URL, e.g. `https://workspace-service.dicom.azurehealthcareapis.com`. |
+| `DICOM_GATEWAY_AE_TITLE` | `DICOM_GW` | The DIMSE Application Entity (AE) title. DIMSE clients use this name to address the gateway, which does not check it. |
+| `DICOM_GATEWAY_BIND_ADDRESS` | `0.0.0.0` | Network interface for the SCP listener. Use `0.0.0.0` for all interfaces or `127.0.0.1` for localhost only. |
+| `DICOM_GATEWAY_BIND_PORT` | `11112` | TCP port for the DIMSE SCP listener. The traditional DICOM port is 104, which needs root. 11112 is the common unprivileged alternative. |
+| `DICOM_GATEWAY_MAX_PDU_SIZE` | `65536` | Largest Protocol Data Unit (PDU) that the gateway accepts, in bytes. `0` means unlimited, which can use four times as much [memory](deployment.md#memory). |
+| `DICOM_GATEWAY_DICOMWEB_BASE_URL` | None, required | The Azure DICOM service URL, such as `https://workspace-service.dicom.azurehealthcareapis.com`. |
 | `DICOM_GATEWAY_DICOMWEB_API_VERSION` | `v2` | DICOMWeb API version. Azure currently supports `v1` and `v2`. Use `v2` unless you have a specific reason not to. |
-| `DICOM_GATEWAY_AZURE_TOKEN_AUDIENCE` | `https://dicom.healthcareapis.azure.com` | Token scope audience for Azure authentication. This is the same for all Azure DICOM instances. |
-| `DICOM_GATEWAY_MOVE_DESTINATIONS_FILE` | *(none)* | Path to a JSON file defining C-MOVE destination AE titles and their network addresses. Required for C-MOVE support. |
-| `DICOM_GATEWAY_LOG_LEVEL` | `INFO` | Logging level: `DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL`. |
-| `DICOM_GATEWAY_LOG_FORMAT` | `json` | Log output format: `json` for structured log aggregation, `text` for human-readable local development. |
-| `DICOM_GATEWAY_HEALTH_ENABLED` | `true` | Whether to start the HTTP health check endpoint. |
-| `DICOM_GATEWAY_HEALTH_PORT` | `8080` | TCP port for the health check HTTP endpoint. |
-| `DICOM_GATEWAY_HTTP_TIMEOUT` | `30.0` | HTTP request timeout in seconds for DICOMWeb API calls. |
-| `DICOM_GATEWAY_HTTP_MAX_RETRIES` | `3` | Number of automatic retries for failed HTTP requests. |
+| `DICOM_GATEWAY_AZURE_TOKEN_AUDIENCE` | `https://dicom.healthcareapis.azure.com` | Token audience for Azure authentication. It is the same for every Azure Health Data Services DICOM instance, in any region or subscription. You should not need to change it unless Microsoft changes the service. |
+| `DICOM_GATEWAY_MOVE_DESTINATIONS_FILE` | None | Path to the JSON file of [C-MOVE destinations](#c-move-destinations). C-MOVE needs it. |
+| `DICOM_GATEWAY_LOG_LEVEL` | `INFO` | Logging level: `DEBUG`, `INFO`, `WARNING`, `ERROR` or `CRITICAL`. An unknown level counts as `INFO`. |
+| `DICOM_GATEWAY_LOG_FORMAT` | `json` | `json` for structured log aggregation. Any other value, such as `text`, gives readable lines for local development. |
+| `DICOM_GATEWAY_HEALTH_ENABLED` | `true` | Whether to start the HTTP health endpoint. `true`, `1` and `yes` turn it on, in any case. Any other value turns it off. |
+| `DICOM_GATEWAY_HEALTH_PORT` | `8080` | TCP port for the health endpoint. |
+| `DICOM_GATEWAY_HTTP_TIMEOUT` | `30.0` | HTTP timeout in seconds for DICOMWeb API calls. |
+| `DICOM_GATEWAY_HTTP_MAX_RETRIES` | `3` | Number of times to retry a connection that fails to open. If Azure answers with an error, the gateway reports the failure without a retry. |
+| `DICOM_GATEWAY_SHUTDOWN_TIMEOUT` | `20.0` | Seconds that a [shutdown](#shutdown) waits for open associations to end. |
 
-### Azure Authentication
+The gateway reads its environment only at startup, and does not read a `.env` file itself. Docker Compose loads that file for the container.
 
-Azure authentication is handled by `DefaultAzureCredential` from the Azure Identity SDK. The credential chain tries the following in order:
+## Shutdown
 
-1. **Environment variables** (`AZURE_TENANT_ID`, `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET`)
-2. **Workload Identity** (Kubernetes)
-3. **Managed Identity** (Azure VMs, Container Instances, AKS)
-4. **Azure CLI** (`az login`)
-5. **Azure PowerShell**
-6. **Azure Developer CLI** (`azd auth login`)
+On `SIGTERM` or `SIGINT`, the gateway stops in this order:
 
-For **local development**, use `az login` -- no environment variables needed.
+1. It closes the DICOM port, and `/readyz` answers 503.
+2. It waits for open associations to end, for up to `DICOM_GATEWAY_SHUTDOWN_TIMEOUT` seconds. Transfers on them continue as normal.
+3. It aborts the associations that remain, so each sender knows that its transfer did not finish.
+4. It waits up to 5 seconds for requests to Azure to end, then closes its HTTP client and exits with code 0. If a request is still open, it exits with code 1.
 
-For **containers and CI**, set the service principal variables:
+The whole sequence takes at most 26 seconds with the default, which fits the 30 seconds that Kubernetes allows. If you raise the setting, set `terminationGracePeriodSeconds` at least 10 seconds higher. Docker allows only 10 seconds unless you set `--stop-timeout`, or `stop_grace_period` in Compose.
+
+## Azure authentication
+
+`DefaultAzureCredential` from the Azure Identity SDK handles Azure authentication. Its credential chain includes these sources, in this order:
+
+1. Environment variables (`AZURE_TENANT_ID`, `AZURE_CLIENT_ID` and `AZURE_CLIENT_SECRET`)
+2. Workload identity (Kubernetes)
+3. Managed identity (Azure VMs, Container Instances, AKS)
+4. Azure CLI (`az login`)
+5. Azure PowerShell
+6. Azure Developer CLI (`azd auth login`)
+
+Choose the source that suits where the gateway runs:
+
+| Where | What to use |
+|---|---|
+| Local development | `az login`, with no environment variables |
+| Containers and CI | The service principal variables below |
+| Production on Azure | Managed identity, with no variables, as [Azure setup](azure-setup.md#use-managed-identity-azure-hosted-production) describes |
 
 | Variable | Description |
 |---|---|
-| `AZURE_TENANT_ID` | Azure AD tenant ID |
+| `AZURE_TENANT_ID` | Microsoft Entra tenant ID |
 | `AZURE_CLIENT_ID` | Service principal application (client) ID |
-| `AZURE_CLIENT_SECRET` | Service principal password/secret |
+| `AZURE_CLIENT_SECRET` | Service principal password or secret |
 
-For **Azure-hosted production**, use managed identity -- no variables needed. See the [Azure Setup Guide](azure-setup.md) for details.
+## C-MOVE destinations
 
-## C-MOVE Destinations
-
-The C-MOVE operation needs to know where to forward retrieved instances. This is configured via a JSON file referenced by `DICOM_GATEWAY_MOVE_DESTINATIONS_FILE`.
-
-### Format
+The JSON file in `DICOM_GATEWAY_MOVE_DESTINATIONS_FILE` tells C-MOVE where to forward the instances it retrieves:
 
 ```json
 {
@@ -62,55 +79,67 @@ The C-MOVE operation needs to know where to forward retrieved instances. This is
 }
 ```
 
-Each key is the AE title that DIMSE clients will specify as the move destination. The `host` and `port` define where the gateway will open a sub-association to C-STORE the retrieved instances.
+Each key is the AE title that DIMSE clients give as the move destination. The gateway opens a sub-association to that `host` and `port`, and sends the instances by C-STORE.
 
-### Docker
-
-When running in Docker, mount the destinations file as a volume:
-
-```bash
-docker run \
-  -v /path/to/move_destinations.json:/etc/dicom-gateway/move_destinations.json:ro \
-  -e DICOM_GATEWAY_MOVE_DESTINATIONS_FILE=/etc/dicom-gateway/move_destinations.json \
-  dicom-gateway
-```
-
-### Without C-MOVE
-
-If you only need C-ECHO, C-STORE, and C-FIND, you do not need to configure a destinations file. C-MOVE requests to unknown destinations will return a DICOM failure status.
+C-ECHO, C-STORE and C-FIND do not need the file. A C-MOVE to an unknown destination returns a DICOM failure status. If the path is wrong, the gateway still starts, with no destinations and no warning.
 
 ## Logging
 
-### JSON Format (Default)
+The gateway writes its logs to standard output.
 
-Structured JSON lines suitable for log aggregation services (e.g. Azure Monitor, Datadog, ELK):
+### JSON format
+
+The default is one JSON object per line, which suits log aggregation services such as Azure Monitor, Datadog or ELK:
 
 ```json
-{"timestamp": "2026-04-09T13:41:15", "name": "dicom_gateway.scp.store", "level": "INFO", "message": "STOW-RS completed for 1.2.3.4.5 (HTTP 202)", "operation": "C-STORE", "sop_instance_uid": "1.2.3.4.5", "stow_status": 202}
+{"timestamp": "2026-04-09 13:41:15,000", "name": "dicom_gateway.scp.store", "level": "INFO", "message": "STOW-RS completed for 1.2.3.4.5 (HTTP 202)", "operation": "C-STORE", "sop_instance_uid": "1.2.3.4.5", "stow_status": 202}
 ```
 
-### Text Format
+### Text format
 
-Human-readable output for local development:
+Text output is easier to read in local development:
 
 ```
 2026-04-09T13:41:15 [INFO] dicom_gateway.scp.store: STOW-RS completed for 1.2.3.4.5 (HTTP 202)
 ```
 
-### PHI Considerations
+### Logs and patient data
 
-At `INFO` level and below, no patient-identifying attributes (PatientID, PatientName, etc.) are logged. Only DICOM UIDs, operation types, and HTTP status codes appear. At `DEBUG` level, additional DICOM attributes may be logged for troubleshooting. Production deployments should use `INFO` or higher.
+The log identifies instances, so treat it as sensitive.
 
-## Health Endpoint
+| Level | What the gateway writes |
+|---|---|
+| `DEBUG` | Nothing beyond `INFO` in the current code |
+| `INFO` | Operation types, AE titles, SOP instance UIDs, query levels, instance counts and HTTP status codes |
+| `WARNING` | Refused queries and moves, with the name of the attribute but not its value. Unknown move destinations, instances that a move left out or a destination refused, empty datasets and stores with a warning |
+| `ERROR` | Failures, with a stack trace. For an unexpected error, the log gives its type and location but not its text, which could hold patient data |
 
-When enabled (`DICOM_GATEWAY_HEALTH_ENABLED=true`), the gateway exposes two HTTP endpoints on `DICOM_GATEWAY_HEALTH_PORT`:
+A failed search logs the HTTP status or the type of error. It leaves out the search URL, because the URL holds query values such as `PatientID` and `PatientName`.
+
+Libraries that the gateway uses would also write these values, so it turns their output off at every level:
+
+- `httpx` logs the URL of each request.
+- `pydicom` writes a warning to standard error that quotes any value it finds invalid. The gateway also turns off the check behind it, so a malformed value passes through without a warning.
+- `pynetdicom` logs each query and result at `INFO`. The gateway shows only its warnings and errors, such as a destination that refuses an association. If the text of one could hold patient data, the log gives its place in the code and its type instead.
+
+A Python program that embeds the gateway keeps all three, unless it calls `configure_logging()`. Such a program should set the `pynetdicom` logger above `INFO`.
+
+Version 0.1.0 did log that URL when Azure rejected a search. Restrict access to any logs that you kept from it, because they can hold protected health information (PHI).
+
+Production deployments should use `INFO` or higher, because a later version may log more DICOM attributes at `DEBUG`.
+
+## Health endpoint
+
+The health endpoint listens on all interfaces, on `DICOM_GATEWAY_HEALTH_PORT`:
 
 | Endpoint | Response | Description |
 |---|---|---|
-| `GET /healthz` | `200 {"status": "ok"}` | Liveness probe. Always returns 200 if the process is running. |
-| `GET /readyz` | `200 {"status": "ready"}` or `503 {"status": "not ready"}` | Readiness probe. Returns 200 if the SCP server is accepting associations. |
+| `GET /healthz` | `200 {"status": "ok"}` | Liveness. It always returns 200 if the process is running. |
+| `GET /readyz` | `200 {"status": "ready"}` | Readiness, while the DIMSE server is running. |
+| `GET /readyz` | `503 {"status": "not ready"}` | The DIMSE server has not started, or has stopped. |
+| Any other path | `404 {"error": "not found"}` | None |
 
-These are designed for Kubernetes liveness and readiness probes:
+Use the two endpoints as Kubernetes probes:
 
 ```yaml
 livenessProbe:
@@ -122,3 +151,9 @@ readinessProbe:
     path: /readyz
     port: 8080
 ```
+
+In version 0.1.0, `/readyz` always answers 503 under the normal start command. With that version, probe the DIMSE port over TCP, as the [deployment manifest](deployment.md#deployment-manifest) does.
+
+Each connection has its own thread, and the endpoint closes one that sends nothing for 5 seconds. An idle connection cannot hold up a probe.
+
+Neither endpoint checks Azure. Use a C-ECHO for that.

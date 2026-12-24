@@ -5,6 +5,8 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  # docker.yml runs these jobs before it pushes an image.
+  workflow_call:
 
 jobs:
   lint:
@@ -42,3 +44,17 @@ jobs:
         uses: codecov/codecov-action@v6
         with:
           files: coverage.xml
+
+  test-oldest-dependencies:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+      - name: Install the lowest versions that pyproject.toml allows
+        run: >
+          pip install -e ".[dev]" pynetdicom==3.0.0 pydicom==3.0.0 httpx==0.27.0
+          azure-identity==1.15.0 python-json-logger==3.1.0
+      - name: Run tests
+        run: pytest

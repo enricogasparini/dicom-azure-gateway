@@ -1,0 +1,24 @@
+@startuml
+!pragma layout elk
+skinparam linetype ortho
+skinparam shadowing false
+skinparam defaultFontName Arial
+left to right direction
+
+rectangle "PACS or modality\n(DIMSE SCU)" as scu
+rectangle "Move destination\n(C-STORE SCP)" as dest
+
+rectangle "DICOM gateway" {
+  rectangle "DIMSE SCP layer\nscp/\npynetdicom event handlers" as scp
+  rectangle "Mapping layer\nmapping/\nDICOM attributes to QIDO-RS\nand DICOM+JSON to datasets" as map
+  rectangle "DICOMWeb client\ndicomweb/\nhttpx and Azure authentication" as web
+}
+
+rectangle "Azure Health Data Services\nDICOM service (DICOMWeb v2)" as azure
+
+scu --> scp : C-ECHO, C-STORE,\nC-FIND, C-MOVE
+scp --> map
+scp --> web
+web --> azure : STOW-RS, QIDO-RS,\nWADO-RS
+scp --> dest : C-STORE\nsub-operations
+@enduml

@@ -2,16 +2,21 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
 
 @dataclass
 class StowResponse:
-    """Result of a STOW-RS operation."""
+    """Result of a STOW-RS operation.
+
+    ``warning_reason`` is set if the service stored the instance with a warning.
+    """
 
     status_code: int
     failed_instances: list[str] = field(default_factory=list)
+    warning_reason: int | None = None
 
 
 class DICOMWebClient(Protocol):
@@ -19,33 +24,40 @@ class DICOMWebClient(Protocol):
 
     Implementations must be thread-safe as pynetdicom SCP handlers
     run in separate threads per association.
+
+    Searches return every match and may fetch results as the caller
+    iterates, so a ``DICOMWebError`` can be raised part way through.
     """
 
     def ping(self) -> bool:
         """Health check — returns True if the DICOMWeb endpoint is reachable."""
         ...
 
-    def store(self, dicom_bytes: bytes) -> StowResponse:
+    def store(self, parts: Sequence[bytes | memoryview], sop_instance_uid: str) -> StowResponse:
         """STOW-RS: store a single DICOM instance.
 
         Args:
-            dicom_bytes: Raw DICOM Part 10 file bytes.
+            parts: DICOM Part 10 file bytes, in pieces to send one after the
+                other. Joining them would need memory for a second copy.
+            sop_instance_uid: SOP Instance UID of that instance.
 
         Returns:
             StowResponse with status and optional failure details.
         """
         ...
 
-    def search_studies(self, query_params: dict[str, str] | None = None) -> list[dict[str, Any]]:
+    def search_studies(
+        self, query_params: dict[str, str] | None = None
+    ) -> Iterator[dict[str, Any]]:
         """QIDO-RS: search for studies matching the given parameters."""
         ...
 
     def search_series(
         self,
-        study_uid: str,
+        study_uid: str | None = None,
         query_params: dict[str, str] | None = None,
-    ) -> list[dict[str, Any]]:
-        """QIDO-RS: search for series within a study."""
+    ) -> Iterator[dict[str, Any]]:
+        """QIDO-RS: search for series, optionally within a study."""
         ...
 
     def search_instances(
@@ -53,7 +65,7 @@ class DICOMWebClient(Protocol):
         study_uid: str | None = None,
         series_uid: str | None = None,
         query_params: dict[str, str] | None = None,
-    ) -> list[dict[str, Any]]:
+    ) -> Iterator[dict[str, Any]]:
         """QIDO-RS: search for instances, optionally scoped to study/series."""
         ...
 

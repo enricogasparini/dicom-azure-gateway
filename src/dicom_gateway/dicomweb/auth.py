@@ -5,6 +5,7 @@ from __future__ import annotations
 import threading
 import time
 
+from azure.core.credentials import AccessToken
 from azure.identity import DefaultAzureCredential
 
 from dicom_gateway.dicomweb.errors import AuthenticationError
@@ -23,29 +24,36 @@ class AzureTokenProvider:
         self._scope = f"{audience}/.default"
         self._credential = DefaultAzureCredential()
         self._lock = threading.Lock()
-        self._token: str = ""
-        self._expires_at: float = 0.0
+        self._cached: AccessToken | None = None
 
     def get_token(self) -> str:
         """Return a valid access token, refreshing if necessary."""
-        now = time.monotonic()
-        if self._token and now < self._expires_at - _REFRESH_BUFFER_SECS:
-            return self._token
-        return self._refresh(now)
-
-    def _refresh(self, now: float) -> str:
+        token = self._usable()
+        if token is not None:
+            return token
         with self._lock:
-            # Double-check after acquiring lock.
-            if self._token and now < self._expires_at - _REFRESH_BUFFER_SECS:
-                return self._token
+            # Another thread may have refreshed it while this one waited.
+            token = self._usable()
+            if token is not None:
+                return token
             try:
-                token_info = self._credential.get_token(self._scope)
+                self._cached = self._credential.get_token(self._scope)
             except Exception as exc:
-                raise AuthenticationError(f"Failed to obtain Azure access token: {exc}") from exc
-            self._token = token_info.token
-            # expires_on is wall-clock epoch; convert to monotonic offset.
-            self._expires_at = now + (token_info.expires_on - time.time())
-            return self._token
+                raise AuthenticationError(
+                    f"Failed to obtain Azure access token: {exc}", temporary=True
+                ) from exc
+            return self._cached.token
+
+    def _usable(self) -> str | None:
+        """Return the cached token, unless it is close to expiry.
+
+        Uses the wall clock, as ``expires_on`` does. A monotonic clock can stop
+        while the host is suspended, and an expired token would look valid.
+        """
+        cached = self._cached
+        if cached is None:
+            return None
+        return cached.token if time.time() < cached.expires_on - _REFRESH_BUFFER_SECS else None
 
     def close(self) -> None:
         """Release credential resources."""

@@ -25,4 +25,5 @@ services:
       - ./move_destinations.json:/etc/dicom-gateway/move_destinations.json:ro
     env_file:
       - ../.env
+    stop_grace_period: 30s  # a shutdown lets open transfers finish
     restart: unless-stopped

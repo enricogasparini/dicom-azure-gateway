@@ -1,14 +1,19 @@
-# Azure Setup Guide
+---
+type: how-to
+audience: Cloud engineers who create the Azure DICOM service and give the gateway access to it
+---
 
-This guide walks through setting up Azure Health Data Services with a DICOM service for use with this gateway.
+# Azure setup
+
+Follow these steps to create a DICOM service in Azure Health Data Services and give the gateway access to it.
 
 ## Prerequisites
 
 - An Azure subscription
 - Azure CLI installed (`az --version` to check)
-- Sufficient permissions to create resources and assign RBAC roles
+- Permission to create resources and to assign RBAC (role-based access control) roles
 
-## 1. Create a Resource Group
+## 1. Create a resource group
 
 ```bash
 az group create \
@@ -18,7 +23,15 @@ az group create \
 
 Use whichever [Azure region](https://learn.microsoft.com/en-us/azure/healthcare-apis/healthcare-apis-faqs#what-regions-are-available) supports Azure Health Data Services.
 
-## 2. Create a Health Data Services Workspace
+## 2. Create a Health Data Services workspace
+
+If the Azure CLI does not have the `healthcareapis` extension, install it first:
+
+```bash
+az extension add --name healthcareapis
+```
+
+Then create the workspace:
 
 ```bash
 az healthcareapis workspace create \
@@ -27,49 +40,40 @@ az healthcareapis workspace create \
   --location uksouth
 ```
 
-> **Note:** The Azure CLI extension `healthcareapis` may need to be installed first:
-> ```bash
-> az extension add --name healthcareapis
-> ```
+## 3. Create a DICOM service
 
-## 3. Create a DICOM Service
+Use the Azure portal, because the CLI has limited support for creating a DICOM service:
 
-This can be done via the Azure Portal as the CLI support for DICOM service creation is limited:
-
-1. Navigate to your Health Data Services workspace in the Azure Portal
+1. Go to your Health Data Services workspace in the Azure portal
 2. Under **DICOM service**, select **+ Add DICOM service**
-3. Enter a name (e.g. `mydicom`)
+3. Enter a name, such as `mydicom`
 4. Select your preferred data storage option
 5. Review and create
 
-Once created, note the **Service URL** from the DICOM service overview page. It follows the format:
+When Azure has created the service, note the **Service URL** from its overview page. It follows this format:
 
 ```
 https://<workspace>-<service>.dicom.azurehealthcareapis.com
 ```
 
-This URL is what you set as `DICOM_GATEWAY_DICOMWEB_BASE_URL`.
+Set `DICOM_GATEWAY_DICOMWEB_BASE_URL` to this URL.
 
-## 4. Configure Authentication
+## 4. Configure authentication
 
-### Understanding Azure DICOM Authentication
+Azure Health Data Services uses Microsoft Entra ID (formerly Azure AD) for all authentication. The DICOM data plane has its own RBAC roles, separate from standard Azure resource roles.
 
-Azure Health Data Services uses Microsoft Entra ID (Azure AD) for all authentication. The DICOM data plane has its own RBAC roles, separate from standard Azure resource roles.
+Having `Owner` or `Contributor` on the subscription or resource group is **not sufficient** for DICOM data access. You must assign one of the DICOM data plane roles:
 
-**Important:** Having `Owner` or `Contributor` on the subscription or resource group is **not sufficient** for DICOM data access. You must explicitly assign a DICOM-specific data plane role.
+| Role | Permissions | Operations it allows |
+|---|---|---|
+| **DICOM Data Owner** | Full read, write and delete access to DICOM data | All four |
+| **DICOM Data Reader** | Read and search DICOM data only | C-ECHO, C-FIND and C-MOVE |
 
-### DICOM RBAC Roles
+The gateway needs **DICOM Data Owner** for full functionality, because C-STORE writes data. The commands below assign that role. Use **DICOM Data Reader** in its place if you do not need C-STORE.
 
-| Role | Permissions |
-|---|---|
-| **DICOM Data Owner** | Full read, write, and delete access to DICOM data |
-| **DICOM Data Reader** | Read and search DICOM data only |
+### Assign the role to a user (local development)
 
-The gateway requires **DICOM Data Owner** for full functionality (C-STORE writes data, C-MOVE reads data).
-
-### Assign the Role to a User (Local Development)
-
-For local development using `az login`:
+Assign the role to the account that you use with `az login`:
 
 ```bash
 # Get the DICOM service resource ID
@@ -90,11 +94,11 @@ Then authenticate locally:
 az login
 ```
 
-The gateway's `DefaultAzureCredential` will pick up the Azure CLI credentials automatically.
+The gateway uses the Azure CLI credentials automatically.
 
-### Create a Service Principal (Docker / Production)
+### Create a service principal (Docker and production)
 
-For running the gateway in a container or non-interactive environment:
+Create a service principal to run the gateway in a container or another non-interactive environment:
 
 ```bash
 # Get the DICOM service resource ID
@@ -109,7 +113,7 @@ az ad sp create-for-rbac \
   --scopes "$DICOM_ID"
 ```
 
-This outputs credentials:
+The last command outputs credentials:
 
 ```json
 {
@@ -128,19 +132,19 @@ AZURE_CLIENT_ID=<client-id>
 AZURE_CLIENT_SECRET=<client-secret>
 ```
 
-> **Security:** Store these credentials securely. Use Azure Key Vault or your platform's secrets management in production. Never commit them to source control.
+Store these credentials securely. Use Azure Key Vault or the secrets management on your platform in production, and never commit them to source control.
 
-### Use Managed Identity (Azure-Hosted Production)
+### Use managed identity (Azure-hosted production)
 
-When running the gateway on Azure (e.g. Azure Container Instances, AKS, Azure VMs), use managed identity for zero-secret authentication:
+Use managed identity when the gateway runs on Azure Container Instances, AKS or Azure VMs, so that it needs no secrets:
 
-1. Enable system-assigned managed identity on your compute resource
-2. Assign the **DICOM Data Owner** role to the managed identity:
+1. Enable system-assigned managed identity on your compute resource.
+2. Assign the **DICOM Data Owner** role to that identity. This example uses Azure Container Instances, and takes `DICOM_ID` from the steps above:
 
 ```bash
 # Get the managed identity principal ID
 PRINCIPAL_ID=$(az container show \
-  --name my-gateway-container \
+  --name dicom-gateway \
   --resource-group rg-dicom-gateway \
   --query identity.principalId -o tsv)
 
@@ -151,15 +155,15 @@ az role assignment create \
   --scope "$DICOM_ID"
 ```
 
-No `AZURE_*` environment variables are needed — `DefaultAzureCredential` detects managed identity automatically.
+You do not need any `AZURE_*` environment variables, because `DefaultAzureCredential` detects managed identity automatically.
 
-## 5. RBAC Propagation
+## 5. Wait for the role to take effect
 
 Azure RBAC role assignments can take **up to 5 minutes** to propagate. If you receive `403 Forbidden` errors immediately after assigning a role, wait a few minutes and retry.
 
-## 6. Verify the Setup
+## 6. Verify the setup
 
-Once the DICOM service is created and RBAC is assigned, verify connectivity:
+Start the gateway, then check connectivity and access from another terminal:
 
 ```bash
 # Start the gateway
@@ -168,27 +172,30 @@ dicom-gateway
 
 # In another terminal, send a C-ECHO
 python -m pynetdicom echoscu localhost 11112
+
+# Then run a C-FIND
+python -m pynetdicom findscu localhost 11112 \
+  -k QueryRetrieveLevel=STUDY \
+  -k StudyInstanceUID
 ```
 
-A successful C-ECHO confirms:
+A successful C-ECHO confirms three things:
+
 - The gateway is running
-- Azure authentication is working
-- The DICOM service is reachable
-- RBAC roles are correctly assigned
+- The gateway can get an Azure access token
+- Something answers at the service URL
 
-## 7. Clean Up Test Resources
+It does not confirm the role assignment, because the gateway counts a `403` answer as reachable. A C-FIND that ends in success, even with no results, confirms that the identity can read.
 
-If you created a service principal for testing, remove it when no longer needed:
+## 7. Clean up test resources
+
+If you created a service principal for testing, remove it when you no longer need it:
 
 ```bash
 az ad sp delete --id <client-id>
 ```
 
-## Token Audience
-
-The gateway requests tokens with the audience `https://dicom.healthcareapis.azure.com`. This is the standard audience for all Azure Health Data Services DICOM instances, regardless of region or subscription. You should not need to change this unless Microsoft modifies the service. The `DICOM_GATEWAY_AZURE_TOKEN_AUDIENCE` environment variable is available if needed.
-
-## Further Reading
+## Further reading
 
 - [Azure Health Data Services DICOM overview](https://learn.microsoft.com/en-us/azure/healthcare-apis/dicom/overview)
 - [DICOMWeb Standard APIs with Azure](https://learn.microsoft.com/en-us/azure/healthcare-apis/dicom/dicomweb-standard-apis-with-dicom-services)

@@ -31,8 +31,8 @@ class TestQidoJsonToDataset:
             "00080020": {"vr": "DA"},
         }
         ds = qido_json_to_dataset(result)
-        assert ds.PatientID == ""
-        assert ds.StudyDate == ""
+        assert ds["PatientID"].is_empty
+        assert ds["StudyDate"].is_empty
 
     def test_unknown_tag(self) -> None:
         result: dict[str, Any] = {
@@ -58,7 +58,7 @@ class TestQidoJsonToIdentifier:
         request_id.PatientID = ""
         request_id.StudyDate = ""
 
-        ds = qido_json_to_identifier(sample_qido_response[0], request_id)
+        ds = qido_json_to_identifier(sample_qido_response[0], request_id, "STUDY")
 
         assert ds.PatientID == "TEST-001"
         assert ds.StudyDate == "20260101"
@@ -74,7 +74,32 @@ class TestQidoJsonToIdentifier:
         request_id.PatientID = ""
         request_id.PatientBirthDate = ""
 
-        ds = qido_json_to_identifier(result, request_id)
+        ds = qido_json_to_identifier(result, request_id, "STUDY")
 
         assert ds.PatientID == "TEST-001"
-        assert ds.PatientBirthDate == ""
+        assert ds["PatientBirthDate"].is_empty
+
+    def test_character_set_describes_the_answer_and_not_the_stored_instance(self) -> None:
+        nested = {
+            "00080005": {"vr": "CS", "Value": ["ISO_IR 100"]},
+            "00400007": {"vr": "LO", "Value": ["Żebra"]},
+        }
+        result: dict[str, Any] = {
+            "00080005": {"vr": "CS", "Value": ["ISO_IR 100"]},
+            "00400275": {"vr": "SQ", "Value": [nested]},
+        }
+        request_id = Dataset()
+        request_id.SpecificCharacterSet = "ISO_IR 100"
+        request_id.RequestAttributesSequence = []
+
+        ds = qido_json_to_identifier(result, request_id, "SERIES")
+
+        assert ds.SpecificCharacterSet == "ISO_IR 192"
+        (item,) = ds.RequestAttributesSequence
+        assert "SpecificCharacterSet" not in item
+        assert item.ScheduledProcedureStepDescription == "Żebra"
+
+    def test_several_names_are_all_kept(self) -> None:
+        names = [{"Alphabetic": "A^B"}, {"Phonetic": "や"}, None]
+        ds = qido_json_to_dataset({"00101001": {"vr": "PN", "Value": names}})
+        assert [str(name) for name in ds.OtherPatientNames] == ["A^B", "==や", ""]

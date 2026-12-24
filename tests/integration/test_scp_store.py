@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -54,7 +55,13 @@ def store_server(free_port: int) -> DicomGatewayServer:
     with patch("dicom_gateway.dicomweb.azure_client.AzureTokenProvider"):
         server = DicomGatewayServer(config)
     mock_client = MagicMock()
-    mock_client.store.return_value = StowResponse(status_code=200)
+    mock_client.sent = []
+
+    def store(parts: Sequence[bytes | memoryview], uid: str) -> StowResponse:
+        mock_client.sent.append(b"".join(parts))
+        return StowResponse(status_code=200)
+
+    mock_client.store.side_effect = store
     server._client = mock_client
     server.start(block=False)
     yield server
@@ -79,6 +86,6 @@ class TestStoreIntegration:
 
         # Verify the mock client received the STOW-RS call.
         store_server._client.store.assert_called_once()
-        sent_bytes = store_server._client.store.call_args[0][0]
+        (sent_bytes,) = store_server._client.sent
         # Should be valid Part 10 — starts with 128-byte preamble + DICM.
         assert sent_bytes[128:132] == b"DICM"
