@@ -17,6 +17,7 @@ from pynetdicom.sop_class import (  # type: ignore[attr-defined]
 )
 
 from dicom_gateway.dicomweb.azure_client import AzureDICOMWebClient
+from dicom_gateway.scp.association import handle_accepted
 from dicom_gateway.scp.echo import handle_echo
 from dicom_gateway.scp.find import handle_find
 from dicom_gateway.scp.move import handle_move
@@ -80,6 +81,7 @@ class DicomGatewayServer:
         client = self._client
         move_dests = self._config.move_destinations
         return [
+            (evt.EVT_ACCEPTED, handle_accepted),
             (evt.EVT_C_ECHO, handle_echo, [client]),
             (evt.EVT_C_STORE, handle_store, [client]),
             (evt.EVT_C_FIND, handle_find, [client]),
