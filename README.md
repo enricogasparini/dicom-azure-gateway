@@ -29,7 +29,7 @@ The gateway receives standard DICOM network operations from imaging equipment an
 - HTTP health endpoints for container orchestration
 - A configurable registry of C-MOVE destinations
 - A multi-stage Docker build that runs as a non-root user
-- 401 tests with 95% code coverage
+- 425 tests with 95% code coverage
 
 The project is at version 0.1.0, and its package metadata classes it as alpha. Read the [known limits](docs/dicom-behaviour.md#known-limits) before you connect clinical systems.
 

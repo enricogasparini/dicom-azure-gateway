@@ -35,7 +35,7 @@ A successful C-ECHO does not prove that the role assignment works. Run a C-FIND 
 5. If it reads `STOW-RS failed: 409`, Azure did not store the instance. Look up the failure reason in the [conformance statement](https://learn.microsoft.com/en-us/azure/healthcare-apis/dicom/dicom-services-conformance-statement-v2).
 6. If it says that the response does not name the instance as stored, something other than the DICOM service may have answered. Check `DICOM_GATEWAY_DICOMWEB_BASE_URL` and any proxy.
 7. If the sender received `0xA700`, the cause can pass, such as a timeout, a busy service or missing access. Correct the access if that is the cause, then send the instance again.
-8. If the sender's association fails, check that it offers one of the supported [transfer syntaxes](dicom-behaviour.md#transfer-syntaxes).
+8. If the gateway refuses the presentation contexts of the sender, check that the sender offers one of the supported [transfer syntaxes](dicom-behaviour.md#transfer-syntaxes). Many devices have a setting for Explicit VR Little Endian.
 
 Version 0.1.0 logged every 409 as `STOW-RS completed`, whatever the reason. Search for the instance on Azure before you treat a 409 from that version as stored.
 
@@ -62,4 +62,4 @@ Version 0.1.0 logged every 409 as `STOW-RS completed`, whatever the reason. Sear
 5. If the move reports success with no images, the search found no match. Version 0.1.0 also reported success when the search failed, so check its logs for the line in step 3.
 6. If the move stops with `0xC000`, look for `C-MOVE left out`. It means that the patient ID or a UID differs from the one in Azure in upper and lower case. Copy the value from Azure and run the move again.
 7. If that line is not there, look for `QIDO-RS failed: 400`, which means that Azure rejected the search, or for `Failed to retrieve instance for C-MOVE`. The second gives the position of the instance, such as `(3 of 10)`. One failed instance ends the move.
-8. If only some instances arrive, look for `C-MOVE left out`, as in step 6. Then look for `The C-MOVE destination answered` and for lines from `pynetdicom`, which give the reason for each instance that the destination did not accept.
+8. If only some instances arrive, look for `C-MOVE left out`, as in step 6. Then look for `The C-MOVE destination answered` and for lines from `pynetdicom`, which give the reason for each instance that the destination did not accept. `No presentation context` with the name of a compressed syntax means that the destination does not accept that syntax.

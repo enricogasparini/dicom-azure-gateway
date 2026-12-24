@@ -17,7 +17,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - **C-MOVE refuses a request that does not limit itself as DICOM requires**, with `0xA900` and before any search. A move needs a level, and a value in the unique key of that level and of each level above it
-- **C-FIND refuses a filter that Azure cannot apply**, with `0xA900`. That includes wildcards, text outside ASCII without a character set that can hold it, and attributes such as `StudyTime` and `PatientSex`. In 0.1.0, the results were too broad, or wrongly empty
+- **C-FIND refuses a filter that Azure cannot apply**, with `0xA900`. That includes wildcards, text outside ASCII without a character set and escape sequence that can hold it, and attributes such as `StudyTime` and `PatientSex`. In 0.1.0, the results were too broad, or wrongly empty
+- **C-STORE refuses Implicit VR Little Endian** when the sender opens the association, because Azure does not store it. A sender that also offers Explicit VR Little Endian now stores with that. In 0.1.0, the gateway chose implicit VR whenever a sender offered it, and the store failed
+- C-STORE accepts images in JPEG Baseline, JPEG Lossless, JPEG 2000 and RLE Lossless, and forwards them without a change. A sender that used to decompress an image for the gateway may now send it compressed. C-MOVE sends it only to a destination that accepts the same syntax, so check your destinations
 - C-FIND and C-MOVE accept a list of UIDs in the unique key of the level, and run one search for each
 - A `SERIES` query returns series even without a study UID, and applies `SeriesInstanceUID`
 - C-STORE returns `0xA700` for a failure that can pass, such as a timeout, a 429 or a 503, so that a sender can try again. A 401 or 403 counts too, because an administrator can correct the access of the gateway
@@ -32,7 +34,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Removed
 
-- The function `http_to_dicom_store_status()`, which nothing in the gateway called. The function treated every 409 as success
+- The functions `http_to_dicom_store_status()`, `http_to_dicom_find_status()` and `http_to_dicom_move_status()`, which nothing in the gateway called. The first treated every 409 as success
 
 ### Fixed
 
@@ -42,6 +44,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - C-STORE reports success for HTTP 200 or 202 only when the response names the instance as stored. In 0.1.0, any 2xx answer counted, even from a service that is not a DICOM service
 - C-STORE no longer copies the instance, and needs about 1.1 times its size in memory instead of 4 times
 - C-MOVE can send every storage class that C-STORE accepts. Version 0.1.0 failed to send 64 of them, such as breast projection X-ray, without a line in the log
+- C-MOVE sends images in Explicit VR Big Endian, and keeps the type of private attributes if the destination accepts explicit VR
 - C-MOVE does not forward an instance whose uncompressed pixel data is shorter than its attributes say, or one that Azure returns under another UID
 - C-MOVE leaves out a patient whose ID differs from the request only in case, which Azure treats as a match. The log gives the number of instances left out, and the move returns `0xC000` if that is all of them
 - The log gives the number of instances for every move that searches, also when it is 0
