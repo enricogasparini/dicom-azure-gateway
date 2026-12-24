@@ -226,7 +226,7 @@ The new container cannot reach any DICOM data until you assign its managed ident
 
 ### Scaling
 
-The gateway runs one threaded association server. pynetdicom handles each association in its own thread, so several modalities can connect at once, up to its default limit of 10 associations. For high throughput, consider running several gateway replicas behind a TCP load balancer.
+The gateway runs one threaded association server. pynetdicom handles each association in its own thread, so several modalities can connect at once, up to its default limit of 10 associations. The log names the sender of each association refused at that limit. For high throughput, consider running several gateway replicas behind a TCP load balancer.
 
 ### Memory
 

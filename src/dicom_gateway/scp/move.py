@@ -153,7 +153,10 @@ def handle_move(
         port,
         {
             "contexts": _contexts_for(instances),
-            "evt_handlers": [(evt.EVT_DIMSE_RECV, _log_store_response)],
+            "evt_handlers": [
+                (evt.EVT_ESTABLISHED, _allow_slow_retrieval),
+                (evt.EVT_DIMSE_RECV, _log_store_response),
+            ],
         },
     )
     yield len(instances)
@@ -245,6 +248,15 @@ def _log_syntaxes_not_offered(offers: list[tuple[str, list[str | UID]]], classes
             _MAX_CONTEXTS,
             extra={"operation": "C-MOVE"},
         )
+
+
+def _allow_slow_retrieval(event: Event) -> None:
+    """Keep the association to the destination open, however long a retrieval takes.
+
+    The destination is silent then only because it waits for the gateway.
+    pynetdicom still limits the wait for each answer to a C-STORE.
+    """
+    event.assoc.network_timeout = None
 
 
 def _log_store_response(event: Event) -> None:

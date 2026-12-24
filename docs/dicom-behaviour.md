@@ -89,6 +89,12 @@ The log names each syntax that the gateway did not offer, with its classes. A co
 
 No environment variable changes these values.
 
+The gateway aborts an association when the peer sends nothing for 60 seconds. It counts from the last data that the peer sent or the last message that the gateway sent, whichever is later. So the peer can still use the association after a move or search that takes longer than 60 seconds.
+
+During a move, this limit does not apply to the association with the destination, because the destination is waiting for the gateway. The DIMSE timeout still limits the wait for each answer from the destination.
+
+The gateway refuses an association above the limit of 10. The log gives the AE title of the sender and the limit.
+
 ## Query levels
 
 | `QueryRetrieveLevel` | Search that C-FIND runs |
