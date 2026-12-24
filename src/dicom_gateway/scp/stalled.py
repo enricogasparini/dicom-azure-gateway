@@ -44,6 +44,40 @@ def limit_transfers(event: Event) -> None:
         event.assoc,
         event.assoc.ae.network_timeout,
     )
+    _count_idle_time_from_last_progress(event.assoc)
+
+
+def _count_idle_time_from_last_progress(assoc: Association) -> None:
+    """Restart the idle time of the peer whenever it takes data that was sent earlier.
+
+    The system can hold the end of an answer long after pynetdicom has sent it, while a
+    slow peer still takes it. pynetdicom calls this check often while no handler runs.
+    """
+    dul = assoc.dul
+    has_expired = dul.idle_timer_expired
+    waiting = 0
+
+    def idle_timer_expired() -> bool:
+        nonlocal waiting
+        left = _bytes_waiting(assoc)
+        if left < waiting:
+            dul._idle_timer.restart()
+        waiting = left
+        return has_expired()
+
+    dul.idle_timer_expired = idle_timer_expired  # type: ignore[method-assign]
+
+
+def _bytes_waiting(assoc: Association) -> int:
+    """Return how much sent data the peer has not acknowledged, or 0 if it is gone."""
+    transport = assoc.dul.socket
+    sock = transport.socket if transport else None
+    if not isinstance(sock, _LimitedSocket):
+        return 0
+    try:
+        return sock.bytes_waiting()
+    except (OSError, ValueError):  # closed by the other thread
+        return 0
 
 
 def wait_for_slow_destination(event: Event) -> None:
@@ -149,11 +183,8 @@ class _AnswerQueue(queue.Queue[Any]):
         """Return how much of the request is on its way, or None if some is not sent yet."""
         dul = self._assoc.dul
         sock = dul.socket.socket if dul.socket else None
-        if not isinstance(sock, _LimitedSocket) or sock.fileno() < 0:
-            return 0
-        if sock.is_sending or not dul.to_provider_queue.empty():
+        if isinstance(sock, _LimitedSocket) and (
+            sock.is_sending or not dul.to_provider_queue.empty()
+        ):
             return None
-        try:
-            return sock.bytes_waiting()
-        except (OSError, ValueError):  # closed by the other thread
-            return 0
+        return _bytes_waiting(self._assoc)

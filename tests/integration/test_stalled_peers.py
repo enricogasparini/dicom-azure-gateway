@@ -59,11 +59,23 @@ def _return_many_results(backend: FakeDicomWeb) -> None:
     backend.override = page
 
 
+def _keep_receive_buffer_small(event: Any) -> None:
+    # The gateway cannot see how much of this buffer the client has still to read.
+    event.assoc.dul.socket.socket.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 65536)
+
+
 def _search(port: int, on_data: Callable[[Any], None]) -> tuple[Any, Any, list[Any]]:
     """Run a search in the background with a client that calls on_data for each PDU."""
     client = AE(ae_title="SLOW_SCU")
     client.add_requested_context(FIND["study"])
-    assoc = client.associate("127.0.0.1", port, evt_handlers=[(evt.EVT_PDU_RECV, on_data)])
+    assoc = client.associate(
+        "127.0.0.1",
+        port,
+        evt_handlers=[
+            (evt.EVT_CONN_OPEN, _keep_receive_buffer_small),
+            (evt.EVT_PDU_RECV, on_data),
+        ],
+    )
     assert assoc.is_established
     statuses: list[Any] = []
 
@@ -127,9 +139,31 @@ class TestClient:
         assert len(statuses) == RESULTS + 1
         assert statuses[-1].Status == 0x0000
         assert "took no data" not in gateway_log(caplog)
-        # The time that the results took to arrive does not count as silence.
-        time.sleep(LIMIT / 4)
+        time.sleep(LIMIT / 4)  # an abort would arrive after the results
         assert assoc.is_established
+        assoc.release()
+
+    def test_data_still_on_its_way_does_not_count_as_silence(
+        self, limited: Bench, backend: FakeDicomWeb
+    ) -> None:
+        # The send buffer holds the last results, which take the client longer than the limit.
+        assert limited.server._server is not None
+        limited.server._server.socket.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 200_000)
+        _return_many_results(backend)
+        last_sent: list[float] = []
+        limited.server._server.bind(
+            evt.EVT_PDU_SENT, lambda event: last_sent.append(time.monotonic())
+        )
+
+        assoc, thread, statuses = _search(limited.port, lambda event: time.sleep(0.01))
+        thread.join(60)
+        finished = time.monotonic()
+
+        assert len(statuses) == RESULTS + 1
+        assert statuses[-1].Status == 0x0000
+        time.sleep(LIMIT / 4)  # an abort would arrive after the results
+        assert assoc.is_established
+        assert finished - last_sent[-1] > 1.3 * LIMIT
         assoc.release()
 
 
