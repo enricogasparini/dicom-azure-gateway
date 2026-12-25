@@ -89,9 +89,13 @@ The log names each syntax that the gateway did not offer, with its classes. A co
 
 No environment variable changes these values.
 
-The gateway aborts an association when the peer sends nothing for 60 seconds. It counts from the last data that the peer sent or the last message that the gateway sent, whichever is later. So the peer can still use the association after a move or search that takes longer than 60 seconds.
+The gateway aborts an association when the peer sends nothing for 60 seconds. It counts from the last data that the peer sent, the last message that the gateway sent, or the last data that the peer took, whichever is latest. So the peer can still use the association after a move or search that takes longer than 60 seconds.
 
-During a move, this limit does not apply to the association with the destination, because the destination is waiting for the gateway. The DIMSE timeout still limits the wait for each answer from the destination.
+During a move, this limit does not apply to the association with the destination, because the destination is waiting for the gateway. The DIMSE timeout limits the wait for each answer from the destination, and starts when the destination has taken the whole instance. So a large instance on a slow network can take longer than 30 seconds.
+
+The gateway closes an association when the peer takes no data for 60 seconds while the gateway sends, or stops for 60 seconds part way through a message. This applies to clients and to move destinations. The log gives the AE title of the peer.
+
+A slow peer that still takes or sends data usually keeps its association. A peer that reads below roughly 10 to 15 KB a second can reach a limit, because the network can report no progress for that long. The figure is higher if the peer has a large receive buffer. The limit is 60 seconds while the gateway sends, and 30 seconds at the end of an instance, when the gateway waits for the answer of a move destination.
 
 The gateway refuses an association above the limit of 10. The log gives the AE title of the sender and the limit.
 
@@ -130,6 +134,8 @@ The gateway also compares each search result with the unique keys. If one differ
 ### Check of search results
 
 C-FIND compares each result with the patient ID and UIDs in the query. If one differs in more than case, the service did not apply the filter, and the query ends with `0xC000`. C-FIND still returns a result that differs only in case, because the client can see the ID.
+
+The client has already received the matches that came before the wrong result. After `0xC000`, discard them and do not treat them as a complete list.
 
 C-FIND does not check the other filters, such as names, dates and descriptions. Azure has its own matching rules for those, such as ignoring accents in names, and a second check could drop a correct result.
 
