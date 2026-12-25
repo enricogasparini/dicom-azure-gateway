@@ -113,7 +113,6 @@ class _LimitedSocket(socket.socket):
             waiting = self.bytes_waiting()
             since = time.monotonic()
             while sent < len(view):
-                self._stop_if_ended()
                 if select.select([], [self], [], _CHECK_SECS)[1]:
                     try:
                         sent += super().send(view[sent:], flags | _DONT_WAIT)
@@ -123,6 +122,9 @@ class _LimitedSocket(socket.socket):
                         waiting = self.bytes_waiting()
                         since = time.monotonic()
                         continue
+                # Not before the first attempt: the last message, such as an abort, goes
+                # out after the association has ended.
+                self._stop_if_ended()
                 left = self.bytes_waiting()
                 if left < waiting:
                     since = time.monotonic()

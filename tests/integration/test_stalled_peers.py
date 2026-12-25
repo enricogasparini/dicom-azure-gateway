@@ -16,7 +16,7 @@ from pydicom.uid import ExplicitVRLittleEndian
 from pynetdicom import AE, evt
 from pynetdicom.association import Association
 
-from dicom_gateway.scp.stalled import _LimitedSocket
+from dicom_gateway.scp.stalled import _LimitedSocket, wait_for_slow_destination
 
 from .conftest import FIND, MOVE, Bench, gateway_log, identifier
 from .fake_dicomweb import SECONDARY_CAPTURE, FakeDicomWeb, make_instance
@@ -466,3 +466,70 @@ def test_send_gives_up_once_the_association_has_ended() -> None:
         with pytest.raises(ConnectionAbortedError):
             limited.send(bytes(10_000_000))
         assert time.monotonic() - started < 10
+
+
+@pytest.mark.integration
+class TestLastMessage:
+    """pynetdicom sends an abort or a release reply after it has ended the association."""
+
+    def test_silent_client_receives_an_abort(self, limited: Bench) -> None:
+        limited.server._ae.network_timeout = 0.5
+        received: list[str] = []
+        client = AE(ae_title="TEST_SCU")
+        client.add_requested_context(FIND["study"])
+        client.associate("127.0.0.1", limited.port, evt_handlers=[_record_pdus(received)])
+
+        assert _ends(limited, within=2 * LIMIT)
+        assert _arrives("A_ABORT_RQ", received)
+
+    def test_client_that_releases_receives_a_reply(self, limited: Bench) -> None:
+        received: list[str] = []
+        client = AE(ae_title="TEST_SCU")
+        client.add_requested_context(FIND["study"])
+        assoc = client.associate("127.0.0.1", limited.port, evt_handlers=[_record_pdus(received)])
+
+        assoc.release()
+
+        assert received[-1] == "A_RELEASE_RP"
+        assert assoc.is_released
+
+    def test_destination_that_never_answers_receives_an_abort(
+        self, limited: Bench, backend: FakeDicomWeb, wake: threading.Event
+    ) -> None:
+        received: list[str] = []
+        destination = Destination(lambda: None, lambda: wake.wait() and None)
+        destination._server.bind(*_record_pdus(received))
+
+        final = _move(limited, backend, destination)
+
+        assert final is not None
+        assert final.Status == 0xA702
+        assert _arrives("A_ABORT_RQ", received)
+        wake.set()
+        destination.close()
+
+    def test_destination_that_releases_receives_a_reply(self) -> None:
+        received: list[str] = []
+        destination = Destination(lambda: None, lambda: None)
+        destination._server.bind(*_record_pdus(received))
+        gateway = AE(ae_title="GATEWAY")
+        gateway.add_requested_context(SECONDARY_CAPTURE, ExplicitVRLittleEndian)
+        gateway.associate(
+            *destination.address, evt_handlers=[(evt.EVT_CONN_OPEN, wait_for_slow_destination)]
+        )
+
+        destination._server.active_associations[0].release()
+
+        assert _arrives("A_RELEASE_RP", received)
+        destination.close()
+
+
+def _record_pdus(received: list[str]) -> tuple[Any, Callable[[Any], None]]:
+    return evt.EVT_PDU_RECV, lambda event: received.append(type(event.pdu).__name__)
+
+
+def _arrives(pdu: str, received: list[str]) -> bool:
+    deadline = time.monotonic() + LIMIT
+    while pdu not in received and time.monotonic() < deadline:
+        time.sleep(0.02)
+    return pdu in received
