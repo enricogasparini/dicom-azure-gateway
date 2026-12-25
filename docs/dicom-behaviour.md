@@ -95,7 +95,7 @@ During a move, this limit does not apply to the association with the destination
 
 The gateway closes an association when the peer takes no data for 60 seconds while the gateway sends, or stops for 60 seconds part way through a message. This applies to clients and to move destinations. The log gives the AE title of the peer.
 
-A slow peer keeps its association if it reads at least about 10 KB a second. Below that, the network can report no progress for so long that the peer reaches a limit. The limit is 60 seconds while the gateway sends, and 30 seconds at the end of an instance, when the gateway waits for the answer of a move destination.
+A slow peer that still takes or sends data usually keeps its association. A peer that reads below roughly 10 to 15 KB a second can reach a limit, because the network can report no progress for that long. The figure is higher if the peer has a large receive buffer. The limit is 60 seconds while the gateway sends, and 30 seconds at the end of an instance, when the gateway waits for the answer of a move destination.
 
 The gateway refuses an association above the limit of 10. The log gives the AE title of the sender and the limit.
 
