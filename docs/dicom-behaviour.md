@@ -89,11 +89,13 @@ The log names each syntax that the gateway did not offer, with its classes. A co
 
 No environment variable changes these values.
 
-The gateway aborts an association when the peer sends nothing for 60 seconds. It counts from the last data that the peer sent or the last message that the gateway sent, whichever is later. So the peer can still use the association after a move or search that takes longer than 60 seconds.
+The gateway aborts an association when the peer sends nothing for 60 seconds. It counts from the last data that the peer sent, the last message that the gateway sent, or the last data that the peer took, whichever is latest. So the peer can still use the association after a move or search that takes longer than 60 seconds.
 
 During a move, this limit does not apply to the association with the destination, because the destination is waiting for the gateway. The DIMSE timeout limits the wait for each answer from the destination, and starts when the destination has taken the whole instance. So a large instance on a slow network can take longer than 30 seconds.
 
-The gateway closes an association when the peer takes no data for 60 seconds while the gateway sends, or stops for 60 seconds part way through a message. This applies to clients and to move destinations. A slow peer that still takes or sends data keeps its association. The exception is a peer that reads below about 2 KB a second, because the network can then report no progress for 60 seconds. The log gives the AE title of the peer.
+The gateway closes an association when the peer takes no data for 60 seconds while the gateway sends, or stops for 60 seconds part way through a message. This applies to clients and to move destinations. The log gives the AE title of the peer.
+
+A slow peer keeps its association if it reads at least about 10 KB a second. Below that, the network can report no progress for so long that the peer reaches a limit. The limit is 60 seconds while the gateway sends, and 30 seconds at the end of an instance, when the gateway waits for the answer of a move destination.
 
 The gateway refuses an association above the limit of 10. The log gives the AE title of the sender and the limit.
 

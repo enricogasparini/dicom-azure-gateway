@@ -9,6 +9,7 @@ import time
 from collections.abc import Callable, Iterator
 from typing import Any
 
+import pynetdicom.association
 import pytest
 from pydicom.dataset import Dataset
 from pydicom.uid import ExplicitVRLittleEndian
@@ -206,8 +207,22 @@ class Destination:
         _use_small_receive_buffer(self._server.socket)
         self.address = ("127.0.0.1", self._server.server_address[1])
 
+    def drop_connection(self) -> None:
+        """Close the TCP connection without an abort."""
+        sock = self._server.active_associations[0].dul.socket.socket
+        sock.shutdown(socket.SHUT_RDWR)
+
     def close(self) -> None:
         self._server.shutdown()
+
+
+def _trickle(sock: socket.socket, stop: threading.Event) -> None:
+    """Send a byte now and then, until the other end closes the connection."""
+    while not stop.wait(0.2):
+        try:
+            sock.sendall(b"\x00")
+        except OSError:
+            return
 
 
 def _move(bench: Bench, backend: FakeDicomWeb, destination: Destination) -> Dataset | None:
@@ -290,6 +305,48 @@ class TestDestination:
         wake.set()
         destination.close()
 
+    def test_connection_that_drops_while_an_instance_is_encoded_ends_the_move(
+        self, limited: Bench, backend: FakeDicomWeb, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        destination = Destination(lambda: None, lambda: None)
+        encode = pynetdicom.association.encode
+        dropped: list[None] = []
+
+        def drop_then_encode(ds: Dataset, *args: Any) -> bytes | None:
+            if "PixelData" in ds:
+                destination.drop_connection()
+                time.sleep(LIMIT / 3)  # the gateway notices, and stops its network thread
+                dropped.append(None)
+            return encode(ds, *args)
+
+        monkeypatch.setattr("pynetdicom.association.encode", drop_then_encode)
+
+        final = _move(limited, backend, destination)
+
+        assert dropped
+        assert final is not None
+        assert final.Status == 0xA702
+        assert _ends(limited, within=2 * LIMIT)
+        destination.close()
+
+    def test_destination_that_trickles_its_answer_ends_the_move(
+        self, limited: Bench, backend: FakeDicomWeb, wake: threading.Event
+    ) -> None:
+        def answer() -> None:
+            sock = destination._server.active_associations[0].dul.socket.socket
+            sock.sendall(b"\x04\x00\x00\x00\x10\x00")  # announces 4096 bytes
+            _trickle(sock, wake)
+
+        destination = Destination(lambda: None, answer)
+
+        final = _move(limited, backend, destination)
+
+        assert final is not None
+        assert final.Status == 0xA702
+        assert _ends(limited, within=2 * LIMIT)
+        wake.set()
+        destination.close()
+
 
 @pytest.mark.integration
 class TestUnfinishedMessages:
@@ -304,7 +361,21 @@ class TestUnfinishedMessages:
             time.sleep(LIMIT / 4)
             assert _open(limited) == 1
             assert _ends(limited, within=8 * LIMIT)
-        assert "it stopped part way through a message for 3 seconds" in gateway_log(caplog)
+        assert (
+            "with an unknown peer, because it stopped part way through a message for 3 seconds"
+            in gateway_log(caplog)
+        )
+
+    def test_association_request_that_trickles_in_ends(
+        self, limited: Bench, wake: threading.Event
+    ) -> None:
+        limited.server._ae.acse_timeout = LIMIT
+        with socket.create_connection(("127.0.0.1", limited.port)) as peer:
+            peer.sendall(b"\x01\x00\x00\x00\x10\x00")  # announces 4096 bytes
+            threading.Thread(target=_trickle, args=(peer, wake), daemon=True).start()
+            time.sleep(LIMIT / 4)
+            assert _open(limited) == 1
+            assert _ends(limited, within=3 * LIMIT)
 
     def test_unfinished_message_ends_the_association(
         self, limited: Bench, caplog: pytest.LogCaptureFixture
@@ -359,3 +430,39 @@ def test_progress_counts_even_if_the_send_buffer_stays_full(
         assert limited.send(data) == len(data)
         thread.join(20)
     assert bytes(received) == data
+
+
+@pytest.mark.parametrize("errors", [2, None])
+def test_full_buffer_after_the_check_is_tried_again_within_the_limit(
+    monkeypatch: pytest.MonkeyPatch, errors: int | None
+) -> None:
+    ours, peer = socket.socketpair()
+    send = socket.socket.send
+    calls: list[None] = []
+
+    def fail_first(self: socket.socket, *args: Any) -> int:
+        calls.append(None)
+        if errors is None or len(calls) <= errors:
+            raise BlockingIOError
+        return send(self, *args)
+
+    with _LimitedSocket(ours.detach(), Association(AE(), "requestor"), 0.5) as limited, peer:
+        monkeypatch.setattr(socket.socket, "send", fail_first)
+        if errors is None:
+            with pytest.raises(TimeoutError):
+                limited.send(b"data")
+            assert len(calls) < 100  # it pauses between attempts
+        else:
+            assert limited.send(b"data") == 4
+            assert peer.recv(10) == b"data"
+
+
+def test_send_gives_up_once_the_association_has_ended() -> None:
+    ours, peer = socket.socketpair()
+    assoc = Association(AE(), "requestor")
+    with _LimitedSocket(ours.detach(), assoc, 60) as limited, peer:
+        threading.Timer(0.3, setattr, (assoc, "_kill", True)).start()
+        started = time.monotonic()
+        with pytest.raises(ConnectionAbortedError):
+            limited.send(bytes(10_000_000))
+        assert time.monotonic() - started < 10
