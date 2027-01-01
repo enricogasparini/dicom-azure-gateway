@@ -22,6 +22,7 @@ These limits follow from the current code:
 | C-MOVE finds every matching instance before it sends the first. | A large move starts slowly. pynetdicom refuses a move of more than 65,535 instances with `0xC516`. |
 | pynetdicom connects to the destination before the gateway can report why it refuses a C-MOVE. | If the destination is down, the client receives `0xA801` whatever the real cause. The log gives that cause. |
 | C-STORE checks the response against the SOP instance UID in the command, not the one in the dataset. | If a sender gives two different UIDs, it receives `0xC000` although Azure holds the instance under the UID in the dataset. |
+| C-STORE refuses an instance whose SOP class differs from the one in the request. | A sender that labels its requests with another class receives `0xA900`, and Azure does not get the instance. Correct the sender. |
 | One association can offer at most 128 presentation contexts. | If a move finds instances of more than 128 SOP classes, those of the other classes fail. The log says so, and the response counts them. |
 | Azure accepts only transfer syntaxes with explicit value representations. | The gateway does not accept images in Implicit VR Little Endian. A sender that offers nothing else cannot store. [Transfer syntaxes](#transfer-syntaxes) gives the reason. |
 | One failed retrieval ends the whole move. | The gateway does not send the instances that remain, and the response counts them as failed. |
@@ -186,6 +187,7 @@ The gateway reads the query in the character set that it declares. It refuses a 
 | C-STORE | HTTP 204, or HTTP 200 or 202 with a failed instance or without this instance in the response | `0xC000` Failure |
 | C-STORE | HTTP 401, 403, 408, 424, 429 or 500 and above, no answer from Azure, or no access token | `0xA700` Out of resources, so that the sender keeps the instance and can try again |
 | C-STORE | HTTP 409 with any other reason, for another instance, or with a body that the gateway cannot read | `0xC000` Failure |
+| C-STORE | The SOP class in the dataset differs from the one in the request | `0xA900` Data set does not match SOP class. The gateway sends nothing to Azure, and the log names both classes |
 | C-STORE | Empty dataset, any other HTTP status or any error | `0xC000` Failure |
 | C-FIND | Each match | `0xFF00` Pending |
 | C-FIND | The search ends, with or without matches | `0x0000` Success |

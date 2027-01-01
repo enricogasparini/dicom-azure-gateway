@@ -4,12 +4,16 @@ from __future__ import annotations
 
 import logging
 import re
+import select
 import sys
 import warnings
+from typing import TextIO
 
 import pydicom.config
 import pynetdicom._config
 from pythonjsonlogger.json import JsonFormatter
+
+from dicom_gateway.log_output import LogOutput
 
 # Messages from pynetdicom whose text describes the network or the negotiation.
 # Others can quote a dataset, an identifier or the text of any exception.
@@ -75,8 +79,6 @@ def configure_logging(level: str = "INFO", fmt: str = "json") -> None:
     if root.handlers:
         return
 
-    handler = logging.StreamHandler(sys.stdout)
-
     formatter: logging.Formatter
     if fmt == "json":
         formatter = JsonFormatter(
@@ -92,10 +94,30 @@ def configure_logging(level: str = "INFO", fmt: str = "json") -> None:
             datefmt="%Y-%m-%dT%H:%M:%S",
         )
 
+    output = _log_output(formatter)
+    handler = logging.StreamHandler(output)
     handler.setFormatter(formatter)
     root.addHandler(handler)
 
-    network_handler = logging.StreamHandler(sys.stdout)
+    network_handler = logging.StreamHandler(output)
     network_handler.setFormatter(formatter)
     network_handler.addFilter(_PynetdicomFilter())
     network.addHandler(network_handler)
+
+
+def _log_output(formatter: logging.Formatter) -> LogOutput | TextIO:
+    """Return standard output in a form that does not block when nothing reads it."""
+
+    def describe_dropped(count: int) -> str:
+        message = "Dropped %d log lines, because nothing read the log output"
+        record = logging.LogRecord(__name__, logging.WARNING, __file__, 0, message, (count,), None)
+        record.dropped_lines = count
+        return formatter.format(record) + "\n"
+
+    try:
+        fd = sys.stdout.fileno()
+    except (OSError, ValueError):
+        return sys.stdout  # a replacement without a file descriptor, as in a test
+    if not hasattr(select, "poll"):
+        return sys.stdout  # Windows
+    return LogOutput(fd, describe_dropped)

@@ -3,10 +3,15 @@
 from __future__ import annotations
 
 import logging
+import zlib
+from io import BytesIO
 from typing import TYPE_CHECKING
 
+from pydicom.filereader import read_dataset
+from pydicom.uid import UID
+
 from dicom_gateway.dicomweb.errors import DICOMWebError
-from dicom_gateway.mapping.status import FAILURE, OUT_OF_RESOURCES, SUCCESS
+from dicom_gateway.mapping.status import DATASET_MISMATCH, FAILURE, OUT_OF_RESOURCES, SUCCESS
 from dicom_gateway.scp.errors import log_unexpected_error
 
 if TYPE_CHECKING:
@@ -15,6 +20,11 @@ if TYPE_CHECKING:
     from dicom_gateway.dicomweb.client import DICOMWebClient
 
 logger = logging.getLogger(__name__)
+
+_SOP_CLASS_UID_TAG = 0x00080016
+
+# How much of a deflated dataset to expand. The SOP class is among its first attributes.
+_DEFLATED_START_BYTES = 64 * 1024
 
 
 def handle_store(event: Event, client: DICOMWebClient) -> int:
@@ -34,6 +44,20 @@ def handle_store(event: Event, client: DICOMWebClient) -> int:
                     extra={"operation": "C-STORE", "sop_instance_uid": sop_instance_uid},
                 )
                 return FAILURE
+
+            requested = str(event.request.AffectedSOPClassUID)
+            found = _dataset_sop_class(event)
+            # Azure refuses a dataset without a SOP class, and gives the reason.
+            if found and found != requested:
+                logger.warning(
+                    "Refused %s: the request gives SOP class %s, but the dataset has %s",
+                    sop_instance_uid,
+                    requested,
+                    # Any other text in the dataset could hold patient data.
+                    found if UID(found).is_valid else "a value that is not a UID",
+                    extra={"operation": "C-STORE", "sop_instance_uid": sop_instance_uid},
+                )
+                return DATASET_MISMATCH
 
             # The dataset follows a header, which makes a DICOM Part 10 file.
             response = client.store((_part10_header(event), dataset), str(sop_instance_uid))
@@ -74,13 +98,31 @@ def handle_store(event: Event, client: DICOMWebClient) -> int:
         return FAILURE
 
 
+def _dataset_sop_class(event: Event) -> str:
+    """Return the SOP class UID in the dataset, or an empty string if it has none.
+
+    Reads only the start of the dataset, because an instance can be large.
+    """
+    syntax = UID(event.context.transfer_syntax)
+    encoded: BytesIO = event.request.DataSet  # type: ignore[union-attr,assignment]
+    encoded.seek(0)
+    if syntax.is_deflated:
+        start = encoded.read(_DEFLATED_START_BYTES)
+        inflated = zlib.decompressobj(-zlib.MAX_WBITS).decompress(start, _DEFLATED_START_BYTES)
+        encoded = BytesIO(inflated)
+    dataset = read_dataset(
+        encoded,
+        syntax.is_implicit_VR,
+        syntax.is_little_endian,
+        stop_when=lambda tag, vr, length: tag > _SOP_CLASS_UID_TAG,
+    )
+    return str(dataset.get("SOPClassUID") or "").strip(" \0")
+
+
 def _part10_header(event: Event) -> bytes:
     """Build the part of a DICOM Part 10 file that comes before the dataset."""
-    from io import BytesIO
-
     from pydicom.dataset import FileMetaDataset
     from pydicom.filewriter import write_file_meta_info
-    from pydicom.uid import UID
 
     file_meta = FileMetaDataset()
     file_meta.MediaStorageSOPClassUID = UID(event.request.AffectedSOPClassUID)  # type: ignore[arg-type]

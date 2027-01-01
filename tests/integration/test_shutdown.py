@@ -86,7 +86,9 @@ class TestShutdown:
         bench.close()
 
 
-def _start_process(backend: FakeDicomWeb, port: int, **settings: str) -> subprocess.Popen[str]:
+def _start_process(
+    backend: FakeDicomWeb, port: int, pipe_size: int = -1, **settings: str
+) -> subprocess.Popen[str]:
     code = (
         "from unittest.mock import patch\n"
         "with patch('dicom_gateway.dicomweb.auth.DefaultAzureCredential') as credential:\n"
@@ -110,6 +112,7 @@ def _start_process(backend: FakeDicomWeb, port: int, **settings: str) -> subproc
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         text=True,
+        pipesize=pipe_size,
     )
 
 
@@ -179,3 +182,24 @@ class TestSignals:
         assert process.returncode == 1, output
         assert time.monotonic() - started < 10
         assert "Status" not in results[0]  # the sender saw no success
+
+    @pytest.mark.skipif(sys.platform != "linux", reason="sets the size of a pipe")
+    def test_unread_log_holds_up_neither_transfers_nor_the_exit(
+        self, backend: FakeDicomWeb, free_port: int
+    ) -> None:
+        process = _start_process(backend, free_port, pipe_size=4096)
+        try:
+            assoc = _associate_when_ready(free_port)
+            assoc.dimse_timeout = 5
+            instance = make_instance()
+            for _ in range(60):  # several times what the pipe holds
+                assert assoc.send_c_store(instance).get("Status") == 0x0000
+            assoc.release()
+            process.send_signal(signal.SIGTERM)
+            assert process.wait(timeout=10) == 0
+        finally:
+            process.kill()
+            output, _ = process.communicate()
+        assert output.startswith("2")
+        assert "Starting DIMSE SCP" in output
+        assert output.count("STOW-RS completed") < 60

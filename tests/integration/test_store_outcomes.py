@@ -5,18 +5,28 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
+from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock
 
+import pynetdicom._config
 import pytest
+from pydicom import dcmwrite
+from pydicom.uid import (
+    DeflatedExplicitVRLittleEndian,
+    ExplicitVRBigEndian,
+    ExplicitVRLittleEndian,
+)
 
 from dicom_gateway.dicomweb.errors import AuthenticationError
 
-from .conftest import Bench
-from .fake_dicomweb import FakeDicomWeb, make_instance, to_bytes
+from .conftest import Bench, gateway_log
+from .fake_dicomweb import SECONDARY_CAPTURE, FakeDicomWeb, make_instance, to_bytes
 
 FAILURE = 0xC000
 OUT_OF_RESOURCES = 0xA700
+DATASET_MISMATCH = 0xA900
+CT_IMAGE = "1.2.840.10008.5.1.4.1.1.2"
 
 
 def _named(uid: str, warning: int | None = None) -> bytes:
@@ -92,6 +102,61 @@ class TestStoreOutcomes:
         assert isinstance(provider, MagicMock)
         provider.get_token.side_effect = AuthenticationError("no token", temporary=True)
         assert bench.store(make_instance()) == OUT_OF_RESOURCES
+
+
+@pytest.mark.integration
+class TestSopClassOfTheRequest:
+    """The request names Secondary Capture, and the dataset can name another class."""
+
+    @pytest.fixture
+    def send(self, bench: Bench, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
+        # pynetdicom then takes the class of the request from the file meta information.
+        monkeypatch.setattr(pynetdicom._config, "STORE_SEND_CHUNKED_DATASET", True)
+
+        def _send(syntax: str = ExplicitVRLittleEndian, **attributes: Any) -> int:
+            ds = make_instance(syntax, **attributes)
+            ds.file_meta.MediaStorageSOPClassUID = SECONDARY_CAPTURE
+            if not ds.SOPClassUID:
+                del ds.SOPClassUID
+            path = tmp_path / "instance.dcm"
+            ds.preamble = bytes(128)
+            dcmwrite(path, ds)
+            assoc = bench.associate(SECONDARY_CAPTURE, [syntax])
+            status = assoc.send_c_store(path)
+            assoc.release()
+            return int(status.Status)
+
+        return _send
+
+    @pytest.mark.parametrize(
+        "syntax",
+        [ExplicitVRLittleEndian, DeflatedExplicitVRLittleEndian, ExplicitVRBigEndian],
+    )
+    def test_dataset_of_another_class_is_refused(
+        self, send: Any, backend: FakeDicomWeb, caplog: pytest.LogCaptureFixture, syntax: str
+    ) -> None:
+        assert send(syntax) == 0x0000
+        assert len(backend.bodies) == 1
+
+        assert send(syntax, SOPClassUID=CT_IMAGE) == DATASET_MISMATCH
+        assert len(backend.bodies) == 1
+        assert f"gives SOP class {SECONDARY_CAPTURE}, but the dataset has {CT_IMAGE}" in (
+            gateway_log(caplog)
+        )
+
+    def test_text_in_place_of_the_class_is_not_logged(
+        self, send: Any, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        assert send(SOPClassUID="ZZSECRET") == DATASET_MISMATCH
+        assert "a value that is not a UID" in gateway_log(caplog)
+        assert "ZZSECRET" not in gateway_log(caplog)
+
+    def test_azure_decides_on_a_dataset_without_a_class(
+        self, send: Any, backend: FakeDicomWeb
+    ) -> None:
+        backend.override = lambda method, path: (400, b"")
+        assert send(SOPClassUID="") == FAILURE
+        assert len(backend.requests) == 1
 
 
 # Runs the gateway alone in a process, so that its peak memory can be measured.

@@ -252,6 +252,7 @@ Use `DICOM_GATEWAY_LOG_FORMAT=json` in production, so that a log service can par
 - Entries with `operation: C-STORE` at error level, which are STOW-RS failures
 - Entries with `operation: C-STORE` and a `stow_status` of 409, which are instances that Azure already held under the same UIDs. A corrected image sent again [is not stored](dicom-behaviour.md#known-limits)
 - Entries with `operation: C-FIND` or `operation: C-MOVE` that start with `Refused`, which are requests that the gateway could not apply safely
+- Entries with `dropped_lines`, which mean that the log [has a gap](configuration.md#log-output-that-nothing-reads)
 - The frequency and error rate of `operation: C-FIND`
 - The instance counts and failure rate of `operation: C-MOVE`
 - Authentication errors from the token provider

@@ -67,6 +67,7 @@ The token provider caches the access token and refreshes it when it is within 5 
 | `config.py` | Loads environment variables into an immutable frozen dataclass, and checks the required field in `validate()` |
 | `transfer_syntaxes.py` | Lists the [transfer syntaxes](dicom-behaviour.md#transfer-syntaxes) that the gateway accepts from a sender and offers to a destination |
 | `logging.py` | Configures JSON logs for aggregation, or plain text for local development. Keeps patient data out of library messages |
+| `log_output.py` | Writes the log to standard output, and [drops lines](configuration.md#log-output-that-nothing-reads) instead of waiting when nothing reads it |
 | `health.py` | Serves the liveness and readiness endpoints over HTTP on a separate port |
 | `__main__.py` | Entry point for `python -m dicom_gateway`. Loads the configuration and starts the health endpoint, if enabled, before the server. On `SIGINT` or `SIGTERM`, lets open associations finish within a [limit](configuration.md#shutdown) |
 
@@ -81,9 +82,10 @@ The C-ECHO handler searches Azure for one study, which tells the DIMSE client mo
 The C-STORE handler forwards the bytes it receives, which avoids the cost of decoding and encoding them again:
 
 1. It takes a view of the dataset bytes in the buffer that received them, because a copy of a large instance would double the memory it needs.
-2. It builds the start of a DICOM Part 10 file, which is a 128-byte preamble, the DICM prefix and the file meta information.
-3. It sends both parts in one POST to the STOW-RS endpoint with `Content-Type: application/dicom`.
-4. It checks the response body, because the HTTP status alone does not show what Azure stored.
+2. It reads the SOP class at the start of the dataset, and refuses the instance if the request names another class.
+3. It builds the start of a DICOM Part 10 file, which is a 128-byte preamble, the DICM prefix and the file meta information.
+4. It sends both parts in one POST to the STOW-RS endpoint with `Content-Type: application/dicom`.
+5. It checks the response body, because the HTTP status alone does not show what Azure stored.
 
 Azure can answer 409 for several reasons. Only failure reason 45070 proves that it already holds an instance with the same UIDs, so the handler reports success for that reason alone. If the body names a different instance, the store fails.
 
