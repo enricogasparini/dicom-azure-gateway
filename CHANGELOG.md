@@ -33,6 +33,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking for custom clients:** `DICOMWebClient.store()` takes the instance as a sequence of buffers, and a second argument, `sop_instance_uid`. The `search_*` methods return iterators, not lists, and `study_uid` is optional in `search_series()`
 - C-FIND ends with `0xC000` if a result has another patient ID or UID than the query, which means that the service did not apply the filter. A result that differs only in case still comes back
 - The log names the sender of each association that the gateway refuses at the limit of 10 open associations
+- **C-STORE refuses an instance whose SOP class differs from the one in the request**, with `0xA900`. The gateway used to forward it. The log names both classes, so check it for senders that this affects
 - C-MOVE returns `0xC000`, not `0xC511`, for an instance that it cannot decode, and logs its position
 
 ### Removed
@@ -41,6 +42,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Transfers continue when nothing reads the log output. A full pipe used to hold up every operation. The gateway now drops log lines after a wait of one second, and logs how many it dropped when it can write again
 - The gateway closes an association when a client or a move destination takes no data for 60 seconds, or stops for 60 seconds part way through a message. Such an association used to stay open without a limit
 - C-MOVE no longer gives up on a destination that needs longer than 30 seconds to take one instance. The wait for the answer starts when the destination has the instance
 - The gateway no longer aborts an association straight after an operation that takes longer than 60 seconds. The sender can use it again, and the gateway still aborts it after 60 seconds without a message in either direction

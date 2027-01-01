@@ -35,7 +35,8 @@ A successful C-ECHO does not prove that the role assignment works. Run a C-FIND 
 5. If it reads `STOW-RS failed: 409`, Azure did not store the instance. Look up the failure reason in the [conformance statement](https://learn.microsoft.com/en-us/azure/healthcare-apis/dicom/dicom-services-conformance-statement-v2).
 6. If it says that the response does not name the instance as stored, something other than the DICOM service may have answered. Check `DICOM_GATEWAY_DICOMWEB_BASE_URL` and any proxy.
 7. If the sender received `0xA700`, the cause can pass, such as a timeout, a busy service or missing access. Correct the access if that is the cause, then send the instance again.
-8. If no line names the instance, look for `Refused storage contexts from` with the AE title of the sender. Compare the syntaxes in that line with the supported [transfer syntaxes](dicom-behaviour.md#transfer-syntaxes). Set the sender to offer one of those. Many devices have a setting for Explicit VR Little Endian.
+8. If the sender received `0xA900`, look for `the request gives SOP class`. The sender labels the instance with another class than its dataset has, so correct the sender.
+9. If no line names the instance, look for `Refused storage contexts from` with the AE title of the sender. Compare the syntaxes in that line with the supported [transfer syntaxes](dicom-behaviour.md#transfer-syntaxes). Set the sender to offer one of those. Many devices have a setting for Explicit VR Little Endian.
 
 Version 0.1.0 logged every 409 as `STOW-RS completed`, whatever the reason. Search for the instance on Azure before you treat a 409 from that version as stored.
 

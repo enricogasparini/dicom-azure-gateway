@@ -103,6 +103,20 @@ Text output is easier to read in local development:
 2026-04-09T13:41:15 [INFO] dicom_gateway.scp.store: STOW-RS completed for 1.2.3.4.5 (HTTP 202)
 ```
 
+### Log output that nothing reads
+
+Transfers continue when nothing reads the log output, such as when a log collector stops. Once the pipe is full, one log line waits up to a second for space. The gateway then drops lines until there is space again.
+
+The gateway reports the loss in a warning as soon as it can write again. In JSON format, the field `dropped_lines` holds the number:
+
+```json
+{"timestamp": "2026-04-09 13:41:15,000", "name": "dicom_gateway.logging", "level": "WARNING", "message": "Dropped 42 log lines, because nothing read the log output", "dropped_lines": 42}
+```
+
+If the gateway stops before anything reads the log again, it cannot report the lines that it dropped. An exit loses nothing else, because no line waits in memory.
+
+On Windows, the gateway waits for the reader instead and drops nothing.
+
 ### Logs and patient data
 
 The log identifies instances, so treat it as sensitive.
@@ -111,7 +125,7 @@ The log identifies instances, so treat it as sensitive.
 |---|---|
 | `DEBUG` | Nothing beyond `INFO` in the current code |
 | `INFO` | Operation types, AE titles, SOP instance UIDs, query levels, instance counts and HTTP status codes |
-| `WARNING` | Refused queries and moves, with the name of the attribute but not its value. Storage contexts that the gateway refused, with the calling AE title, and transfer syntaxes that a move could not offer. Unknown move destinations, instances that a move left out or a destination refused, empty datasets and stores with a warning |
+| `WARNING` | Refused queries and moves, with the name of the attribute but not its value. Storage contexts that the gateway refused, with the calling AE title, and transfer syntaxes that a move could not offer. Unknown move destinations, instances that a move left out or a destination refused, empty datasets, instances with another SOP class than the request, stores with a warning and the number of dropped log lines |
 | `ERROR` | Failures, with a stack trace. For an unexpected error, the log gives its type and location but not its text, which could hold patient data |
 
 A failed search logs the HTTP status or the type of error. It leaves out the search URL, because the URL holds query values such as `PatientID` and `PatientName`.

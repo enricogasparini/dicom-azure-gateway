@@ -13,5 +13,7 @@ UNABLE_TO_PROCESS = 0xC001
 OUT_OF_RESOURCES = 0xA700
 # "Identifier does not match SOP Class": the gateway cannot run the request as asked.
 IDENTIFIER_REFUSED = 0xA900
+# C-STORE "Data Set does not match SOP Class" (DICOM PS3.4, Table B.2-1).
+DATASET_MISMATCH = 0xA900
 # C-MOVE "Unable to calculate number of matches" (DICOM PS3.4, Table C.4-2).
 MOVE_MATCHES_UNKNOWN = 0xA701
